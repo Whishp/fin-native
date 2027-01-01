@@ -7,10 +7,12 @@ use super::api;
 use super::config;
 use super::models::OnlineProgressEntry;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FILE_NAME: &str = "online_progress.json";
+static SERVER_SYNC_STARTED: AtomicBool = AtomicBool::new(false);
 
 struct Store {
     entries: HashMap<String, OnlineProgressEntry>,
@@ -70,7 +72,12 @@ pub fn load() {
         g.entries = loaded;
         g.gen = g.gen.wrapping_add(1).max(1);
     }
-    if config::is_configured() {
+    SERVER_SYNC_STARTED.store(false, Ordering::Release);
+}
+
+/// Trigger the initial server progress sync once, after `plx_net` has bound libcurl.
+pub fn ensure_synced() {
+    if config::is_configured() && !SERVER_SYNC_STARTED.swap(true, Ordering::AcqRel) {
         spawn_refresh_from_server();
     }
 }

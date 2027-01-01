@@ -723,6 +723,7 @@ impl Backend for CompositeBackend {
     }
 
     fn continue_watching(&self, count: i64) -> Option<MediaContainer> {
+        progress::ensure_synced();
         let mut mc = self.inner.continue_watching(count);
         let online_entries = progress::active_entries();
         if online_entries.is_empty() {

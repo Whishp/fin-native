@@ -474,7 +474,7 @@ impl<H: Host<Elem = u32>> Screen<H> for VideolibarrSettingsScreen {
             p,
             Some("VIDEOLIBARR"),
             "Каталог и онлайн-раздачи",
-            "Укажите адрес сервера Videolibarr (например http://192.168.1.162:18092) и источник каталога TMDB или CUB.",
+            "Укажите адрес сервера Videolibarr (например http://server:8092) и источник каталога TMDB или CUB.",
             measure,
         );
 
