@@ -350,16 +350,58 @@ unsafe fn stream_tag(s: *mut AVStream, key: &std::ffi::CStr) -> Option<String> {
 /// track, and a file with no tags simply yields empty strings in the right slots.
 unsafe fn track_names(fmt: *mut AVFormatContext) -> (Vec<String>, Vec<String>) {
     let (mut audio, mut subs) = (Vec::new(), Vec::new());
+    let (mut audio_meta, mut subs_meta) = (Vec::new(), Vec::new());
     let streams = (*fmt).streams;
     for i in 0..(*fmt).nb_streams {
         let st = *streams.add(i as usize);
-        match (*stream_codecpar(st)).codec_type {
-            AVMEDIA_TYPE_AUDIO => audio.push(stream_name(st)),
-            AVMEDIA_TYPE_SUBTITLE => subs.push(stream_name(st)),
+        let cp = stream_codecpar(st);
+        let codec_type = (*cp).codec_type;
+        if codec_type != AVMEDIA_TYPE_AUDIO && codec_type != AVMEDIA_TYPE_SUBTITLE {
+            continue;
+        }
+        let title = stream_name(st);
+        let lang_code = stream_language(st).unwrap_or_default();
+        let raw_codec = avcodec_get_name((*cp).codec_id);
+        let codec = if raw_codec.is_null() {
+            String::new()
+        } else {
+            canonical_track_codec(&std::ffi::CStr::from_ptr(raw_codec).to_string_lossy())
+        };
+        let meta = plx_playback_contract::tracks::ContainerTrack {
+            stream_index: i64::from(stream_index(st)),
+            codec,
+            channels: i64::from((*cp).ch_layout.nb_channels.max(0)),
+            sample_rate: i64::from((*cp).sample_rate.max(0)),
+            bitrate_kbps: ((*cp).bit_rate / 1000).max(0),
+            lang_code,
+            title: title.clone(),
+        };
+        match codec_type {
+            AVMEDIA_TYPE_AUDIO => {
+                audio.push(title);
+                audio_meta.push(meta);
+            }
+            AVMEDIA_TYPE_SUBTITLE => {
+                subs.push(title);
+                subs_meta.push(meta);
+            }
             _ => {}
         }
     }
+    plx_playback_contract::tracks::publish_container_tracks(audio_meta, subs_meta);
     (audio, subs)
+}
+
+fn canonical_track_codec(ff_name: &str) -> String {
+    let lower = ff_name.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "dts" => "dca".to_owned(),
+        "subrip" => "srt".to_owned(),
+        "hdmv_pgs_subtitle" => "pgs".to_owned(),
+        "dvd_subtitle" => "vobsub".to_owned(),
+        "webvtt" => "vtt".to_owned(),
+        _ => lower,
+    }
 }
 
 #[inline]

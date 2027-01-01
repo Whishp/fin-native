@@ -466,6 +466,20 @@ impl MetadataStore {
     pub fn view(&self) -> crate::metadata::MetadataView<'_> {
         crate::metadata::MetadataView::new(self)
     }
+
+    /// Adopt real container audio/subtitle tracks discovered by the demuxer for `rk`.
+    pub fn adopt_container_tracks(
+        &mut self,
+        rk: &str,
+        audio: Vec<crate::metadata::Stream>,
+        subs: Vec<crate::metadata::Stream>,
+    ) -> bool {
+        let changed = crate::metadata::adopt_container_tracks(&mut self.state, rk, audio, subs);
+        if changed {
+            self.bump();
+        }
+        changed
+    }
 }
 
 /// **`step` does not drain the outbox.** It runs the command, so a `RequestDetail` stepped through

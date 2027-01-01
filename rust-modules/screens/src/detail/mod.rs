@@ -5195,7 +5195,22 @@ impl DetailScreen {
                     .unwrap_or(episodes::Action::None);
                 match action {
                     episodes::Action::Play(i) => {
-                        self.play_episode_at(i, false, None, fx, meta);
+                        if let Some(ep) = self
+                            .detail(meta)
+                            .and_then(|d| d.episodes.get(i))
+                            .filter(|ep| plx_videolibarr::videolibarr::id::is_online_rk(&ep.rk))
+                        {
+                            self.content(
+                                fx,
+                                ContentReq::Panel(ContentPanel::OnlineReleases {
+                                    season: Some(ep.season as i32),
+                                    episode: Some(ep.index as i32),
+                                    resume_ms: ep.resume_ms,
+                                }),
+                            );
+                        } else {
+                            self.play_episode_at(i, false, None, fx, meta);
+                        }
                     }
                     episodes::Action::OpenDetail(sid, rk) => {
                         self.content(fx, ContentReq::Push(ContentArg::Detail { sid, rk }))

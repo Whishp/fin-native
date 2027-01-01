@@ -42,6 +42,57 @@ impl TrackNames {
     }
 }
 
+/// Real audio/subtitle track metadata extracted from the opened container by the demuxer (`ff.rs`).
+/// Used by online streams (e.g. TorrServer) whose metadata API cannot know MKV/MP4 tracks ahead of time.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContainerTrack {
+    pub stream_index: i64,
+    pub codec: String,
+    pub channels: i64,
+    pub sample_rate: i64,
+    pub bitrate_kbps: i64,
+    pub lang_code: String,
+    pub title: String,
+}
+
+/// Snapshot of container audio & subtitle streams in container order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContainerTracks {
+    pub audio: Vec<ContainerTrack>,
+    pub subs: Vec<ContainerTrack>,
+}
+
+static CONTAINER_TRACKS_STAMP: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+static CONTAINER_TRACKS: std::sync::OnceLock<std::sync::Mutex<ContainerTracks>> =
+    std::sync::OnceLock::new();
+
+fn container_tracks_slot() -> &'static std::sync::Mutex<ContainerTracks> {
+    CONTAINER_TRACKS.get_or_init(|| std::sync::Mutex::new(ContainerTracks::default()))
+}
+
+/// Publish the audio & subtitle tracks of the container just opened by the demuxer.
+pub fn publish_container_tracks(audio: Vec<ContainerTrack>, subs: Vec<ContainerTrack>) {
+    if let Ok(mut guard) = container_tracks_slot().lock() {
+        guard.audio = audio;
+        guard.subs = subs;
+    }
+    CONTAINER_TRACKS_STAMP.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+/// Monotonic counter incremented on every [`publish_container_tracks`] call.
+pub fn container_tracks_stamp() -> u64 {
+    CONTAINER_TRACKS_STAMP.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Clone the latest published container tracks.
+pub fn snapshot_container_tracks() -> ContainerTracks {
+    container_tracks_slot()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
 /// ISO 639-1 / 639-2 bibliographic and terminology spellings from Debian iso-codes:
 /// https://salsa.debian.org/iso-codes-team/iso-codes/-/raw/main/data/iso_639-2.json
 /// (retrieved 2026-09-27). Plex preferences use 639-1; PMS commonly uses either 639-2 form.

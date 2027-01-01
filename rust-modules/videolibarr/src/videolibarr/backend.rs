@@ -621,28 +621,99 @@ impl CompositeBackend {
         let rest = key.strip_prefix(HUB_PREFIX)?;
         let (src_str, shelf_key) = rest.split_once('/')?;
         let source = OnlineSource::from_str(src_str);
-        let page_size = 20i64;
-        let page = ((start.max(0) / page_size) + 1) as u32;
-        let (cards, has_more) = api::shelf_page(source, shelf_key, page).ok()?;
-        let items: Vec<Metadata> = cards.iter().map(|c| card_to_metadata(c, true)).collect();
-        let total = if has_more {
-            start.max(0) + items.len() as i64 + page_size
-        } else {
-            start.max(0) + items.len() as i64
-        };
-        let taken: Vec<Metadata> = if size > 0 {
-            items.into_iter().take(size as usize).collect()
-        } else {
-            items
-        };
+        let (items, total) = fetch_catalog_window(source, shelf_key, start, size)?;
         Some(MediaContainer {
-            size: taken.len() as i64,
+            size: items.len() as i64,
             total_size: total,
             offset: start.max(0),
-            metadata: taken,
+            metadata: items,
             ..Default::default()
         })
     }
+}
+
+/// Fetch enough consecutive 20-item remote TMDB/CUB pages in parallel to fill the requested
+/// `(start, size)` window (e.g. `PageCache`'s 60-item pages = 3 parallel fetches) and compute
+/// a `total_size` that lets `PageCache` keep requesting subsequent pages cleanly.
+fn fetch_catalog_window(
+    source: OnlineSource,
+    shelf_key: &str,
+    start: i64,
+    size: i64,
+) -> Option<(Vec<Metadata>, i64)> {
+    const REMOTE_PAGE: i64 = 20;
+    const MAX_PAGES_PER_REQ: u32 = 4;
+    const TOTAL_CAP: i64 = 1000;
+
+    let start = start.max(0);
+    let want = if size > 0 { size } else { 60 };
+    let first_page = ((start / REMOTE_PAGE) + 1) as u32;
+    let last_idx = start + want - 1;
+    let last_page = (((last_idx / REMOTE_PAGE) + 1) as u32)
+        .min(first_page.saturating_add(MAX_PAGES_PER_REQ - 1));
+    let pages: Vec<u32> = (first_page..=last_page).collect();
+
+    let fetched: Vec<Result<(Vec<OnlineCard>, bool, Option<u64>), api::ApiError>> =
+        if pages.len() == 1 {
+            vec![api::shelf_page(source, shelf_key, pages[0])]
+        } else {
+            std::thread::scope(|s| {
+                let handles: Vec<_> = pages
+                    .iter()
+                    .copied()
+                    .map(|p| beside(s, "vl-cat-page", move || api::shelf_page(source, shelf_key, p)))
+                    .collect();
+                handles.into_iter().map(|h| h.finish()).collect()
+            })
+        };
+
+    let mut combined: Vec<OnlineCard> = Vec::new();
+    let mut any_ok = false;
+    let mut has_more = false;
+    let mut remote_total_pages: Option<u64> = None;
+
+    for res in fetched {
+        match res {
+            Ok((cards, more, tp)) => {
+                any_ok = true;
+                if let Some(t) = tp.filter(|&n| n > 0) {
+                    remote_total_pages = Some(remote_total_pages.map_or(t, |cur| cur.min(t)));
+                }
+                let empty = cards.is_empty();
+                combined.extend(cards);
+                has_more = more && !empty;
+                if empty || !more {
+                    break;
+                }
+            }
+            Err(_) => {
+                if !any_ok {
+                    return None;
+                }
+                has_more = false;
+                break;
+            }
+        }
+    }
+
+    let skip = (start % REMOTE_PAGE) as usize;
+    let items: Vec<Metadata> = combined
+        .into_iter()
+        .skip(skip)
+        .take(want as usize)
+        .map(|c| card_to_metadata(&c, true))
+        .collect();
+    let end = start + items.len() as i64;
+    let total = if !has_more || (items.len() as i64) < want {
+        end
+    } else if let Some(tp) = remote_total_pages {
+        ((tp as i64).saturating_mul(REMOTE_PAGE))
+            .min(TOTAL_CAP)
+            .max(end + 60)
+    } else {
+        (end + 60).min(TOTAL_CAP)
+    };
+    Some((items, total))
 }
 
 fn slice_container(all: Vec<Metadata>, start: i64, size: i64) -> MediaContainer {
@@ -804,15 +875,7 @@ impl Backend for CompositeBackend {
             return Some(MediaContainer::default());
         }
         let (source, shelf_key) = parse_catalog_sort(q.sort, cfg.default_source);
-        let page_size = 20i64;
-        let page = ((q.start.max(0) / page_size) + 1) as u32;
-        let (cards, has_more) = api::shelf_page(source, &shelf_key, page).ok()?;
-        let items: Vec<Metadata> = cards.iter().map(|c| card_to_metadata(c, true)).collect();
-        let total = if has_more {
-            q.start.max(0) + items.len() as i64 + page_size
-        } else {
-            q.start.max(0) + items.len() as i64
-        };
+        let (items, total) = fetch_catalog_window(source, &shelf_key, q.start, q.size)?;
         let mut mc = MediaContainer {
             size: items.len() as i64,
             total_size: total,
@@ -1134,7 +1197,12 @@ impl Backend for CompositeBackend {
     ) -> Option<MediaContainer> {
         if id::is_online_rk(rating_key) {
             let meta = self.online_metadata(rating_key)?;
-            return Some(playback::mde_decision(rating_key, meta));
+            return Some(playback::mde_decision(
+                rating_key,
+                meta,
+                audio_stream_id,
+                subtitle_stream_id,
+            ));
         }
         self.inner.mde_decision(
             rating_key,

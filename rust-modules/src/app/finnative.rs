@@ -119,6 +119,167 @@ pub(crate) fn refetch_after_favourite(app: &mut super::App) {
         );
         plx_base::eventlog::log("home: hubs refresh queued after a favourite or playlist changed");
     }
+    sync_online_container_tracks(app);
+}
+
+fn lang_display_name(code: &str) -> &'static str {
+    match code.trim().to_ascii_lowercase().as_str() {
+        "ru" | "rus" => "Русский",
+        "en" | "eng" => "English",
+        "uk" | "ukr" => "Українська",
+        "ja" | "jpn" => "日本語",
+        "fr" | "fra" | "fre" => "Français",
+        "de" | "deu" | "ger" => "Deutsch",
+        "es" | "spa" => "Español",
+        "it" | "ita" => "Italiano",
+        "ko" | "kor" => "한국어",
+        "zh" | "zho" | "chi" => "中文",
+        "pl" | "pol" => "Polski",
+        "pt" | "por" => "Português",
+        "tr" | "tur" => "Türkçe",
+        "cs" | "ces" | "cze" => "Čeština",
+        "nl" | "nld" | "dut" => "Nederlands",
+        "sv" | "swe" => "Svenska",
+        "no" | "nor" | "nb" | "nob" => "Norsk",
+        "da" | "dan" => "Dansk",
+        "fi" | "fin" => "Suomi",
+        "ar" | "ara" => "العربية",
+        "hi" | "hin" => "हिन्दी",
+        _ => "",
+    }
+}
+
+fn channel_layout_label(channels: i64) -> &'static str {
+    match channels {
+        8 => "7.1",
+        7 => "6.1",
+        6 => "5.1(side)",
+        4 => "4.0",
+        2 => "stereo",
+        1 => "mono",
+        _ => "",
+    }
+}
+
+/// Sync real MKV/MP4 audio & subtitle tracks discovered by the demuxer into `MetadataStore`
+/// and `plx_videolibarr::playback` whenever an online TorrServer stream is playing.
+fn sync_online_container_tracks(app: &mut super::App) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST_STAMP: AtomicU64 = AtomicU64::new(0);
+
+    let stamp = plx_playback_contract::tracks::container_tracks_stamp();
+    if stamp == 0 || stamp == LAST_STAMP.load(Ordering::Acquire) {
+        return;
+    }
+    let Some(rk) = app.runtime.metadata_view().playing().map(|p| p.rk.clone()) else {
+        return;
+    };
+    LAST_STAMP.store(stamp, Ordering::Release);
+    if !plx_videolibarr::videolibarr::id::is_online_rk(&rk) {
+        return;
+    }
+
+    let snap = plx_playback_contract::tracks::snapshot_container_tracks();
+    if snap.audio.is_empty() && snap.subs.is_empty() {
+        return;
+    }
+
+    let mut data_audio = Vec::with_capacity(snap.audio.len());
+    let mut plex_audio = Vec::with_capacity(snap.audio.len());
+    for (i, t) in snap.audio.iter().enumerate() {
+        let id = 2 + i as i64;
+        let lang = lang_display_name(&t.lang_code);
+        let lang_str = if !lang.is_empty() {
+            lang.to_owned()
+        } else if !t.lang_code.is_empty() && !t.lang_code.eq_ignore_ascii_case("und") {
+            t.lang_code.to_uppercase()
+        } else {
+            String::new()
+        };
+        let lang_tag = plx_playback_contract::tracks::two_letter_code(&t.lang_code).unwrap_or_default();
+        let layout = channel_layout_label(t.channels).to_owned();
+        let is_default = i == 0;
+        data_audio.push(plx_data::metadata::Stream {
+            id,
+            index: t.stream_index,
+            lang: lang_str.clone(),
+            lang_code: t.lang_code.clone(),
+            language_tag: lang_tag.clone(),
+            codec: t.codec.clone(),
+            channels: t.channels,
+            layout: layout.clone(),
+            bitrate: t.bitrate_kbps,
+            sampling_rate: t.sample_rate,
+            title: t.title.clone(),
+            default: is_default,
+            selected: is_default,
+            ..Default::default()
+        });
+        plex_audio.push(plx_videolibarr::videolibarr::playback::ProbedTrack {
+            id,
+            stream_type: 2,
+            index: t.stream_index,
+            codec: t.codec.clone(),
+            language: lang_str,
+            language_code: t.lang_code.clone(),
+            language_tag: lang_tag,
+            channels: t.channels,
+            audio_channel_layout: layout,
+            bitrate: t.bitrate_kbps,
+            sampling_rate: t.sample_rate,
+            title: t.title.clone(),
+            is_default,
+        });
+    }
+
+    let mut data_subs = Vec::with_capacity(snap.subs.len());
+    let mut plex_subs = Vec::with_capacity(snap.subs.len());
+    for (i, t) in snap.subs.iter().enumerate() {
+        let id = 1000 + i as i64;
+        let lang = lang_display_name(&t.lang_code);
+        let lang_str = if !lang.is_empty() {
+            lang.to_owned()
+        } else if !t.lang_code.is_empty() && !t.lang_code.eq_ignore_ascii_case("und") {
+            t.lang_code.to_uppercase()
+        } else {
+            String::new()
+        };
+        let lang_tag = plx_playback_contract::tracks::two_letter_code(&t.lang_code).unwrap_or_default();
+        data_subs.push(plx_data::metadata::Stream {
+            id,
+            index: t.stream_index,
+            lang: lang_str.clone(),
+            lang_code: t.lang_code.clone(),
+            language_tag: lang_tag.clone(),
+            codec: t.codec.clone(),
+            title: t.title.clone(),
+            ..Default::default()
+        });
+        plex_subs.push(plx_videolibarr::videolibarr::playback::ProbedTrack {
+            id,
+            stream_type: 3,
+            index: t.stream_index,
+            codec: t.codec.clone(),
+            language: lang_str,
+            language_code: t.lang_code.clone(),
+            language_tag: lang_tag,
+            channels: 0,
+            audio_channel_layout: String::new(),
+            bitrate: 0,
+            sampling_rate: 0,
+            title: t.title.clone(),
+            is_default: false,
+        });
+    }
+
+    let a_len = data_audio.len();
+    let s_len = data_subs.len();
+    plx_videolibarr::videolibarr::playback::set_probed_tracks(&rk, plex_audio, plex_subs);
+    if app.runtime.metadata_mut().adopt_container_tracks(&rk, data_audio, data_subs) {
+        plx_base::eventlog::log(&format!(
+            "vl: adopted {a_len} audio / {s_len} subtitle tracks from container"
+        ));
+    }
 }
 
 /// **FinNative's item-menu actions** (`input.rs`'s `apply_item_action`, its one `Action::Fin` arm): the

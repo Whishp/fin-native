@@ -14,7 +14,7 @@ use plx_machine::present::Provenance;
 use plx_ui::a11y::{A11y, A11yPath, Role, Seg};
 use plx_ui::consts::{SCR_H, SCR_W};
 use plx_ui::frame::Budget;
-use plx_ui::label::{HAlign, Label};
+use plx_ui::label::{HAlign, Label, VAlign};
 use plx_ui::screen::{
     Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind, GroupSpec,
     Hover, Placed, RenderStrategy, Screen, Scrim, Seat, Step, Stop,
@@ -40,11 +40,13 @@ const PANEL_W: f32 = 1760.0;
 const PANEL_H: f32 = 920.0;
 const PANEL_RAD: f32 = 22.0;
 const PAD_X: f32 = 36.0;
-const HEADER_H: f32 = 76.0;
-const CONTROLS_H: f32 = 58.0;
+const CONTENT_INSET: f32 = 24.0;
+const HEADER_H: f32 = 82.0;
+const CONTROLS_H: f32 = 68.0;
 const FOOTER_H: f32 = 20.0;
-const STRIP_H: f32 = 44.0;
-const STRIP_GAP: f32 = 12.0;
+const STRIP_H: f32 = 40.0;
+const STRIP_GAP: f32 = 6.0;
+const TRACK_PAD: f32 = 4.0;
 
 const GROUP_TOP_CONTROLS: GroupId = GroupId(0);
 const GROUP_LIST: GroupId = GroupId(1);
@@ -235,9 +237,16 @@ fn panel_rect() -> Rect {
     )
 }
 
+fn content_span() -> (f32, f32) {
+    let p = panel_rect();
+    let left = p.x + PAD_X + CONTENT_INSET;
+    let right = p.x + p.w - PAD_X - CONTENT_INSET;
+    (left, right)
+}
+
 fn table_rect() -> Rect {
     let p = panel_rect();
-    let top = p.y + HEADER_H + CONTROLS_H;
+    let top = p.y + HEADER_H + CONTROLS_H + 4.0;
     Rect::new(
         p.x + PAD_X,
         top,
@@ -246,8 +255,37 @@ fn table_rect() -> Rect {
     )
 }
 
+fn segmented_track_rect(lays: &[StripLay], top: f32) -> Option<Rect> {
+    let first = widgets::strip_pill_rect(lays.first()?, top, STRIP_H);
+    let last = widgets::strip_pill_rect(lays.last()?, top, STRIP_H);
+    Some(Rect::new(
+        first.x - TRACK_PAD,
+        top - TRACK_PAD,
+        last.x + last.w - first.x + 2.0 * TRACK_PAD,
+        STRIP_H + 2.0 * TRACK_PAD,
+    ))
+}
+
 fn strip_total_w(lays: &[StripLay]) -> f32 {
-    widgets::strip_track_rect(lays, 0.0, STRIP_H).map_or(0.0, |r| r.w)
+    segmented_track_rect(lays, 0.0).map_or(0.0, |r| r.w)
+}
+
+fn draw_segmented_track(p: plx_ui::Painter, lays: &[StripLay], top: f32) {
+    if let Some(tr) = segmented_track_rect(lays, top) {
+        let rad = tr.h * 0.5;
+        p.rrect(tr, rad, rad, [1.0, 1.0, 1.0, 0.065]);
+    }
+}
+
+fn draw_hairline(p: plx_ui::Painter, y: f32) {
+    let (left, right) = content_span();
+    p.rect(
+        Rect::new(left, y, (right - left).max(0.0), 1.5),
+        0.0,
+        [1.0, 1.0, 1.0, 0.09],
+        [1.0, 1.0, 1.0, 0.09],
+        0.0,
+    );
 }
 
 pub struct OnlineReleasesScreen {
@@ -726,8 +764,26 @@ impl OnlineReleasesScreen {
         }
     }
 
-    fn filter_labels() -> [&'static str; 4] {
-        ["Все", "4K", "1080p", "HDR"]
+    fn filter_labels(&self) -> [String; 4] {
+        if self.loading || self.releases.is_empty() {
+            [
+                "Все".to_owned(),
+                "4K".to_owned(),
+                "1080p".to_owned(),
+                "HDR".to_owned(),
+            ]
+        } else {
+            let n_all = self.releases.len();
+            let n_4k = self.releases.iter().filter(|r| r.is_4k()).count();
+            let n_1080 = self.releases.iter().filter(|r| r.is_1080p()).count();
+            let n_hdr = self.releases.iter().filter(|r| r.has_hdr()).count();
+            [
+                format!("Все ({n_all})"),
+                format!("4K ({n_4k})"),
+                format!("1080p ({n_1080})"),
+                format!("HDR ({n_hdr})"),
+            ]
+        }
     }
 
     fn sort_labels() -> [&'static str; 3] {
@@ -738,12 +794,13 @@ impl OnlineReleasesScreen {
         ["Смотреть", "Скачать"]
     }
 
-    fn filter_lays(measure: &dyn Measure) -> (f32, Vec<StripLay>) {
+    fn filter_lays(&self, measure: &dyn Measure) -> (f32, Vec<StripLay>) {
         let p = panel_rect();
-        let x = p.x + PAD_X;
+        let (left, _) = content_span();
+        let x = left + TRACK_PAD;
         let y = p.y + HEADER_H + (CONTROLS_H - STRIP_H) * 0.5;
         let lays = widgets::strip_layout_measured(
-            Self::filter_labels().into_iter().map(str::to_owned),
+            self.filter_labels().into_iter(),
             x,
             theme::size::BODY,
             STRIP_GAP,
@@ -754,6 +811,7 @@ impl OnlineReleasesScreen {
 
     fn sort_lays(measure: &dyn Measure) -> (f32, Vec<StripLay>) {
         let p = panel_rect();
+        let (_, right) = content_span();
         let y = p.y + HEADER_H + (CONTROLS_H - STRIP_H) * 0.5;
         let probe = widgets::strip_layout_measured(
             Self::sort_labels().into_iter().map(str::to_owned),
@@ -762,7 +820,7 @@ impl OnlineReleasesScreen {
             STRIP_GAP,
             measure,
         );
-        let x = p.x + p.w - PAD_X - strip_total_w(&probe);
+        let x = right - strip_total_w(&probe) + TRACK_PAD;
         let lays = widgets::strip_layout_measured(
             Self::sort_labels().into_iter().map(str::to_owned),
             x,
@@ -775,6 +833,7 @@ impl OnlineReleasesScreen {
 
     fn mode_lays(measure: &dyn Measure) -> (f32, Vec<StripLay>) {
         let p = panel_rect();
+        let (_, right) = content_span();
         let y = p.y + (HEADER_H - STRIP_H) * 0.5;
         let probe = widgets::strip_layout_measured(
             Self::mode_labels().into_iter().map(str::to_owned),
@@ -783,7 +842,7 @@ impl OnlineReleasesScreen {
             STRIP_GAP,
             measure,
         );
-        let x = p.x + p.w - PAD_X - strip_total_w(&probe);
+        let x = right - strip_total_w(&probe) + TRACK_PAD;
         let lays = widgets::strip_layout_measured(
             Self::mode_labels().into_iter().map(str::to_owned),
             x,
@@ -797,19 +856,19 @@ impl OnlineReleasesScreen {
     fn pill_rect(&self, elem: u32, measure: &dyn Measure) -> Option<Rect> {
         let (y, lays, idx) = match elem {
             ELEM_FILTER_ALL => {
-                let (y, l) = Self::filter_lays(measure);
+                let (y, l) = self.filter_lays(measure);
                 (y, l, 0)
             }
             ELEM_FILTER_4K => {
-                let (y, l) = Self::filter_lays(measure);
+                let (y, l) = self.filter_lays(measure);
                 (y, l, 1)
             }
             ELEM_FILTER_1080P => {
-                let (y, l) = Self::filter_lays(measure);
+                let (y, l) = self.filter_lays(measure);
                 (y, l, 2)
             }
             ELEM_FILTER_HDR => {
-                let (y, l) = Self::filter_lays(measure);
+                let (y, l) = self.filter_lays(measure);
                 (y, l, 3)
             }
             ELEM_SORT_SCORE => {
@@ -942,20 +1001,20 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
                 kind: GroupKind::Row { wrap: false },
                 seat: Seat::First,
                 reachable: AxisMask::BOTH,
-                edge: [EdgeRule::Stop; 4],
+                edge: [EdgeRule::Stop, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
                 extent: Rect::new(p.x, p.y, p.w, HEADER_H),
                 len: 2,
-                elem: ElemKind::Control,
+                elem: ElemKind::Bare,
             });
             out.push(GroupSpec {
                 id: GROUP_TOP_CONTROLS,
                 kind: GroupKind::Row { wrap: false },
-                seat: Seat::First,
+                seat: Seat::Nearest,
                 reachable: AxisMask::BOTH,
-                edge: [EdgeRule::Stop; 4],
+                edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
                 extent: Rect::new(p.x, p.y + HEADER_H, p.w, CONTROLS_H),
                 len: 7,
-                elem: ElemKind::Control,
+                elem: ElemKind::Bare,
             });
         }
         let rows = self.row_count();
@@ -965,7 +1024,7 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
                 kind: GroupKind::Column,
                 seat: Seat::First,
                 reachable: AxisMask::BOTH,
-                edge: [EdgeRule::Stop; 4],
+                edge: [EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop, EdgeRule::Stop],
                 extent: table_rect(),
                 len: rows,
                 elem: ElemKind::Bare,
@@ -998,9 +1057,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
         match (key.elem, dir) {
             (ELEM_MODE_WATCH, Dir::Right) => Step::Move(self.key(ELEM_MODE_DOWNLOAD)),
             (ELEM_MODE_DOWNLOAD, Dir::Left) => Step::Move(self.key(ELEM_MODE_WATCH)),
-            (ELEM_MODE_WATCH | ELEM_MODE_DOWNLOAD, Dir::Down) => {
-                Step::Move(self.key(ELEM_SORT_SCORE))
-            }
             (e, Dir::Left) if top_order.contains(&e) => {
                 let pos = top_order.iter().position(|&x| x == e).unwrap_or(0);
                 if pos > 0 {
@@ -1017,20 +1073,10 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
                     Step::Edge
                 }
             }
-            (e, Dir::Up) if top_order.contains(&e) => Step::Move(self.key(ELEM_MODE_WATCH)),
-            (e, Dir::Down) if top_order.contains(&e) => {
-                if self.row_count() > 0 {
-                    Step::Move(self.key(ELEM_ROW_BASE))
-                } else {
-                    Step::Edge
-                }
-            }
             (e, Dir::Up) if e >= ELEM_ROW_BASE => {
                 let row = (e - ELEM_ROW_BASE) as usize;
                 if row > 0 {
                     Step::Move(self.key(ELEM_ROW_BASE + (row - 1) as u32))
-                } else if self.files.is_none() {
-                    Step::Move(self.key(ELEM_FILTER_ALL))
                 } else {
                     Step::Edge
                 }
@@ -1094,10 +1140,17 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
         }
     }
 
-    fn seat(&self, g: GroupId, _: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
+    fn seat(&self, g: GroupId, from: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
+        let p = panel_rect();
         match g {
             GROUP_MODE => self.key(ELEM_MODE_WATCH),
-            GROUP_TOP_CONTROLS => self.key(ELEM_FILTER_ALL),
+            GROUP_TOP_CONTROLS => {
+                if from.rect.x >= p.x + p.w * 0.5 {
+                    self.key(ELEM_SORT_SCORE)
+                } else {
+                    self.key(ELEM_FILTER_ALL)
+                }
+            }
             _ if self.row_count() > 0 => self.key(ELEM_ROW_BASE),
             _ => self.key(ELEM_FILTER_ALL),
         }
@@ -1208,14 +1261,24 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 _ => base.to_owned(),
             }
         };
+        let (content_left, content_right) = content_span();
         let title_c = cstr(&title);
         Label::new(title_c.as_ptr(), theme::size::TITLE, theme::TEXT_PRIMARY)
             .bold()
             .h(HAlign::Left)
+            .v(VAlign::Middle)
             .draw(
                 p,
-                Rect::new(panel.x + PAD_X, panel.y + 18.0, panel.w - 420.0, 44.0),
+                Rect::new(
+                    content_left,
+                    panel.y + 12.0,
+                    (content_right - content_left - 360.0).max(200.0),
+                    HEADER_H - 20.0,
+                ),
             );
+        if self.files.is_some() {
+            draw_hairline(p, panel.y + HEADER_H - 1.0);
+        }
 
         let focus_elem = f.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
 
@@ -1233,6 +1296,7 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 SelMark::Travels,
                 0.016,
             );
+            draw_segmented_track(p, &mode_lays, mode_y);
             widgets::draw_strip(
                 p,
                 &self.mode_strip,
@@ -1243,7 +1307,7 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 TabGround::Tracked { glass: false },
             );
 
-            let (ctrl_y, flays) = Self::filter_lays(f.measure);
+            let (ctrl_y, flays) = self.filter_lays(f.measure);
             let filter_foc = match focus_elem {
                 Some(ELEM_FILTER_ALL) => 0,
                 Some(ELEM_FILTER_4K) => 1,
@@ -1258,6 +1322,7 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 SelMark::Travels,
                 0.016,
             );
+            draw_segmented_track(p, &flays, ctrl_y);
             widgets::draw_strip(
                 p,
                 &self.filter_strip,
@@ -1282,6 +1347,7 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 SelMark::Travels,
                 0.016,
             );
+            draw_segmented_track(p, &slays, ctrl_y);
             widgets::draw_strip(
                 p,
                 &self.sort_strip,
@@ -1291,6 +1357,7 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 0.0,
                 TabGround::Tracked { glass: false },
             );
+            draw_hairline(p, panel.y + HEADER_H + CONTROLS_H - 1.0);
 
             for elem in [
                 ELEM_MODE_WATCH,
@@ -1336,6 +1403,33 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 .draw(p, Rect::new(tr.x, cy + 44.0, tr.w, 36.0));
         } else {
             self.table.draw(p, tr, f.measure);
+            let tops = self.table.rest_tops();
+            let scroll = self.table.scroll_pos();
+            let top0 = tr.y + 16.0;
+            for (i, &cy) in tops.iter().enumerate() {
+                let rh = tops.get(i + 1).map(|&next| (next - cy).max(60.0)).unwrap_or(98.0);
+                let sy = top0 + cy - scroll;
+                if sy + rh <= tr.y || sy >= tr.y + tr.h {
+                    continue;
+                }
+                let rect = Rect::new(
+                    tr.x + CONTENT_INSET,
+                    sy,
+                    (tr.w - 2.0 * CONTENT_INSET).max(0.0),
+                    rh,
+                );
+                f.stop(
+                    p,
+                    Stop {
+                        key: self.key(ELEM_ROW_BASE + i as u32),
+                        rect,
+                        rest_rect: rect,
+                        clip: tr,
+                        hover: Hover::Focus,
+                        activate: Activate::Direct,
+                    },
+                );
+            }
         }
 
         if let Some((ref text, is_err)) = self.banner {

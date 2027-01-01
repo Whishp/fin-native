@@ -13,6 +13,46 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 
 #[derive(Clone, Debug)]
+pub struct ProbedTrack {
+    pub id: i64,
+    pub stream_type: i64,
+    pub index: i64,
+    pub codec: String,
+    pub language: String,
+    pub language_code: String,
+    pub language_tag: String,
+    pub channels: i64,
+    pub audio_channel_layout: String,
+    pub bitrate: i64,
+    pub sampling_rate: i64,
+    pub title: String,
+    pub is_default: bool,
+}
+
+impl ProbedTrack {
+    fn to_plex_stream(&self, decision: &str, selected: bool) -> Stream {
+        Stream {
+            id: self.id,
+            stream_type: self.stream_type,
+            index: self.index,
+            codec: self.codec.clone(),
+            decision: decision.to_owned(),
+            language: self.language.clone(),
+            language_code: self.language_code.clone(),
+            language_tag: self.language_tag.clone(),
+            channels: self.channels,
+            audio_channel_layout: self.audio_channel_layout.clone(),
+            bitrate: self.bitrate,
+            sampling_rate: self.sampling_rate,
+            title: self.title.clone(),
+            is_default: i64::from(self.is_default),
+            selected: i64::from(selected),
+            ..Default::default()
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ActiveStream {
     pub rk: String,
     pub progress_key: String,
@@ -34,6 +74,8 @@ pub struct ActiveStream {
     pub file_id: Option<i32>,
     pub release_title: String,
     pub release_json: String,
+    pub probed_audio: Vec<ProbedTrack>,
+    pub probed_subs: Vec<ProbedTrack>,
 }
 
 static ACTIVE: LazyLock<Mutex<HashMap<String, ActiveStream>>> =
@@ -46,6 +88,19 @@ pub fn arm(stream: ActiveStream) {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(rk, stream);
+}
+
+/// Record real audio & subtitle tracks probed by the demuxer for an active online stream,
+/// so subsequent `mde_decision` calls (e.g. audio track switching) expose exact codecs & channels.
+pub fn set_probed_tracks(rk: &str, audio: Vec<ProbedTrack>, subs: Vec<ProbedTrack>) {
+    if let Ok(mut map) = ACTIVE.lock() {
+        if let Some(a) = map.get_mut(rk) {
+            if !audio.is_empty() {
+                a.probed_audio = audio;
+            }
+            a.probed_subs = subs;
+        }
+    }
 }
 
 /// Build and arm an [`ActiveStream`] from a chosen release + prepared TorrServer file URL.
@@ -93,6 +148,8 @@ pub fn arm_from_release(
         file_id,
         release_title: release.title.clone(),
         release_json: release_json.clone(),
+        probed_audio: Vec::new(),
+        probed_subs: Vec::new(),
     };
     arm(active);
 
@@ -179,6 +236,8 @@ pub fn get_or_restore(rk: &str) -> Option<ActiveStream> {
         file_id: p.file_id,
         release_title: p.release_title,
         release_json: p.release_json,
+        probed_audio: Vec::new(),
+        probed_subs: Vec::new(),
     };
     arm(active.clone());
     Some(active)
@@ -191,14 +250,26 @@ pub fn has_ready_stream(rk: &str) -> bool {
 
 /// Build the `Media` model entry for an online item (used by `metadata` and `mde_decision`).
 pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
+    media_for_selected(rk, duration_ms, decision, 0, 0)
+}
+
+pub fn media_for_selected(
+    rk: &str,
+    duration_ms: i64,
+    decision: Option<&str>,
+    sel_audio_id: i64,
+    sel_sub_id: i64,
+) -> Media {
     let active = get_or_restore(rk);
     let has_active = active.is_some();
-    let (decl, size, dur, title) = match active {
+    let (decl, size, dur, title, probed_audio, probed_subs) = match active {
         Some(a) => (
             a.decl,
             a.size_bytes,
             if a.duration_ms > 0 { a.duration_ms } else { duration_ms },
             a.release_title,
+            a.probed_audio,
+            a.probed_subs,
         ),
         None => (
             PlaybackDecl {
@@ -213,6 +284,8 @@ pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
             0,
             duration_ms,
             String::new(),
+            Vec::new(),
+            Vec::new(),
         ),
     };
 
@@ -258,28 +331,57 @@ pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
         selected: 1,
         ..Default::default()
     };
-    let audio_profile = if decl.atmos {
-        "dolby digital plus + dolby atmos"
-    } else {
-        ""
-    };
-    let audio_stream = Stream {
-        id: 2,
-        stream_type: 2,
-        index: 1,
-        codec: decl.acodec.clone(),
-        decision: dec.to_owned(),
-        language: "Russian".to_owned(),
-        language_code: "rus".to_owned(),
-        language_tag: "ru".to_owned(),
-        channels: 6,
-        sampling_rate: 48_000,
-        audio_channel_layout: "5.1(side)".to_owned(),
-        profile: audio_profile.to_owned(),
-        is_default: 1,
-        selected: 1,
-        ..Default::default()
-    };
+
+    let mut streams = vec![video_stream];
+    let mut media_audio_codec = decl.acodec.clone();
+    let mut media_audio_channels = 6i64;
+
+    if !probed_audio.is_empty() {
+        let pick_id = if sel_audio_id > 0 && probed_audio.iter().any(|s| s.id == sel_audio_id) {
+            sel_audio_id
+        } else {
+            probed_audio[0].id
+        };
+        for s in &probed_audio {
+            let selected = s.id == pick_id;
+            if selected {
+                if !s.codec.is_empty() {
+                    media_audio_codec = s.codec.clone();
+                }
+                if s.channels > 0 {
+                    media_audio_channels = s.channels;
+                }
+            }
+            streams.push(s.to_plex_stream(dec, selected));
+        }
+        for s in &probed_subs {
+            let selected = sel_sub_id > 0 && s.id == sel_sub_id;
+            streams.push(s.to_plex_stream(dec, selected));
+        }
+    } else if has_active {
+        let audio_profile = if decl.atmos {
+            "dolby digital plus + dolby atmos"
+        } else {
+            ""
+        };
+        streams.push(Stream {
+            id: 2,
+            stream_type: 2,
+            index: 1,
+            codec: decl.acodec.clone(),
+            decision: dec.to_owned(),
+            language: "Russian".to_owned(),
+            language_code: "rus".to_owned(),
+            language_tag: "ru".to_owned(),
+            channels: 6,
+            sampling_rate: 48_000,
+            audio_channel_layout: "5.1(side)".to_owned(),
+            profile: audio_profile.to_owned(),
+            is_default: 1,
+            selected: 1,
+            ..Default::default()
+        });
+    }
 
     let part_id = id::stable_i64(rk);
     let part = MediaPart {
@@ -290,16 +392,16 @@ pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
         file: title.clone(),
         size,
         container: decl.container.clone(),
-        stream: vec![video_stream, audio_stream],
+        stream: streams,
     };
 
     Media {
         id: MediaId(part_id),
         selected: decision.is_some(),
-        audio_channels: 6,
+        audio_channels: media_audio_channels,
         title,
         video_codec: decl.vcodec,
-        audio_codec: decl.acodec,
+        audio_codec: media_audio_codec,
         width,
         height,
         video_resolution: res.to_owned(),
@@ -310,9 +412,20 @@ pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
 }
 
 /// Answer `Backend::mde_decision` for an online item with `directplay` on its armed TorrServer stream.
-pub fn mde_decision(rk: &str, mut meta: Metadata) -> MediaContainer {
+pub fn mde_decision(
+    rk: &str,
+    mut meta: Metadata,
+    audio_stream_id: i64,
+    subtitle_stream_id: i64,
+) -> MediaContainer {
     let dur = meta.duration;
-    meta.media = vec![media_for(rk, dur, Some("directplay"))];
+    meta.media = vec![media_for_selected(
+        rk,
+        dur,
+        Some("directplay"),
+        audio_stream_id,
+        subtitle_stream_id,
+    )];
     MediaContainer {
         size: 1,
         total_size: 1,
@@ -405,4 +518,109 @@ pub fn record_timeline(r: &TimelineReport<'_>) -> bool {
     };
     progress::record(entry);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchosen_online_item_has_no_stub_audio_and_probed_tracks_drive_mde() {
+        let rk = "766c61726d393939393939";
+        let pre = media_for(rk, 7_200_000, None);
+        assert_eq!(pre.part[0].stream.len(), 1, "unchosen item must omit stub audio");
+
+        arm(ActiveStream {
+            rk: rk.to_owned(),
+            progress_key: "movie:999999".into(),
+            stream_url: "http://127.0.0.1:8090/stream/test.mkv".into(),
+            decl: PlaybackDecl {
+                vcodec: "hevc".into(),
+                acodec: "ac3".into(),
+                is_4k: true,
+                dovi_profile: 0,
+                has_hdr10: true,
+                atmos: false,
+                container: "mkv".into(),
+            },
+            size_bytes: 1_000_000,
+            duration_ms: 7_200_000,
+            title: "Test".into(),
+            title_ru: "Тест".into(),
+            year: Some(2026),
+            poster: String::new(),
+            backdrop: String::new(),
+            overview: String::new(),
+            season: None,
+            episode: None,
+            episode_title: String::new(),
+            still: String::new(),
+            torrent_hash: "abc".into(),
+            file_id: Some(1),
+            release_title: "Test.mkv".into(),
+            release_json: String::new(),
+            probed_audio: Vec::new(),
+            probed_subs: Vec::new(),
+        });
+
+        set_probed_tracks(
+            rk,
+            vec![
+                ProbedTrack {
+                    id: 2,
+                    stream_type: 2,
+                    index: 1,
+                    codec: "ac3".into(),
+                    language: "Русский".into(),
+                    language_code: "rus".into(),
+                    language_tag: "ru".into(),
+                    channels: 6,
+                    audio_channel_layout: "5.1(side)".into(),
+                    bitrate: 640,
+                    sampling_rate: 48_000,
+                    title: "Dub".into(),
+                    is_default: true,
+                },
+                ProbedTrack {
+                    id: 3,
+                    stream_type: 2,
+                    index: 2,
+                    codec: "dca".into(),
+                    language: "English".into(),
+                    language_code: "eng".into(),
+                    language_tag: "en".into(),
+                    channels: 8,
+                    audio_channel_layout: "7.1".into(),
+                    bitrate: 1509,
+                    sampling_rate: 48_000,
+                    title: "Original DTS-HD".into(),
+                    is_default: false,
+                },
+            ],
+            vec![ProbedTrack {
+                id: 1000,
+                stream_type: 3,
+                index: 3,
+                codec: "srt".into(),
+                language: "Русский".into(),
+                language_code: "rus".into(),
+                language_tag: "ru".into(),
+                channels: 0,
+                audio_channel_layout: String::new(),
+                bitrate: 0,
+                sampling_rate: 0,
+                title: "Forced".into(),
+                is_default: false,
+            }],
+        );
+
+        let mc = mde_decision(rk, Metadata { duration: 7_200_000, ..Default::default() }, 3, 1000);
+        let m = &mc.metadata[0].media[0];
+        assert_eq!(m.audio_codec, "dca");
+        assert_eq!(m.audio_channels, 8);
+        assert_eq!(m.part[0].stream.len(), 4);
+        assert_eq!(m.part[0].stream[1].selected, 0);
+        assert_eq!(m.part[0].stream[2].selected, 1);
+        assert_eq!(m.part[0].stream[3].selected, 1);
+    }
 }

@@ -241,15 +241,16 @@ pub fn home_shelves(source: OnlineSource) -> Result<Vec<OnlineShelf>, ApiError> 
 }
 
 /// Fetch one page (`page >= 1`) of a Catalog shelf.
+/// Returns `(items, has_more, total_pages)`.
 pub fn shelf_page(
     source: OnlineSource,
     key: &str,
     page: u32,
-) -> Result<(Vec<OnlineCard>, bool), ApiError> {
+) -> Result<(Vec<OnlineCard>, bool, Option<u64>), ApiError> {
     let Some(&(_, _, base_path, default_kind)) =
         shelf_specs(source).iter().find(|&&(k, _, _, _)| k == key)
     else {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, None));
     };
     let sep = if base_path.contains('?') { '&' } else { '?' };
     let path = format!("{base_path}{sep}page={}", page.max(1));
@@ -263,8 +264,9 @@ pub fn shelf_page(
                 .collect()
         })
         .unwrap_or_default();
+    let total_pages = v.get("total_pages").and_then(Value::as_u64);
     let has_more = !items.is_empty() && shelf_has_more(&v, page.max(1), items.len());
-    Ok((items, has_more))
+    Ok((items, has_more, total_pages))
 }
 
 /// `GET /api/catalog/search?q=...&kind=all`

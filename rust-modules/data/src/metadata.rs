@@ -3560,6 +3560,63 @@ fn retire_playing_item(state: &mut MetadataState) {
     state.skipped.clear();
 }
 
+/// MAIN THREAD: replace the playing item's audio and subtitle track lists with real tracks
+/// discovered by the demuxer from the opened container (used for online streams whose server
+/// metadata cannot enumerate MKV/MP4 tracks ahead of playback). Preserves current selection.
+pub(crate) fn adopt_container_tracks(
+    state: &mut MetadataState,
+    rk: &str,
+    mut audio: Vec<Stream>,
+    mut subs: Vec<Stream>,
+) -> bool {
+    let Some(p) = state.playing.as_mut() else {
+        return false;
+    };
+    if p.rk != rk || (audio.is_empty() && subs.is_empty()) {
+        return false;
+    }
+    if !audio.is_empty() {
+        let cur_audio_id = p.audio.iter().find(|s| s.selected).map(|s| s.id);
+        let mut matched = false;
+        if let Some(id) = cur_audio_id {
+            for s in &mut audio {
+                s.selected = s.id == id;
+                if s.selected {
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            if let Some(first) = audio.first_mut() {
+                first.selected = true;
+            }
+        }
+    }
+    if !subs.is_empty() {
+        if let Some(id) = p.subs.iter().find(|s| s.selected).map(|s| s.id) {
+            for s in &mut subs {
+                s.selected = s.id == id;
+            }
+        }
+    }
+    let same_audio = p.audio.len() == audio.len()
+        && p.audio.iter().zip(audio.iter()).all(|(a, b)| {
+            a.id == b.id && a.index == b.index && a.codec == b.codec && a.title == b.title && a.lang_code == b.lang_code
+        });
+    let same_subs = p.subs.len() == subs.len()
+        && p.subs.iter().zip(subs.iter()).all(|(a, b)| {
+            a.id == b.id && a.index == b.index && a.codec == b.codec && a.title == b.title && a.lang_code == b.lang_code
+        });
+    if same_audio && same_subs {
+        return false;
+    }
+    if !audio.is_empty() {
+        p.audio = audio;
+    }
+    p.subs = subs;
+    true
+}
+
 /// MAIN THREAD: add one subtitle the server just installed to the playing item. Only for the same
 /// `(sid, rk)` — a landing for an item the viewer has since left is dropped — and only once. The
 /// rest of the leaf (markers, chapters, the skipped set) is left exactly as it was.
