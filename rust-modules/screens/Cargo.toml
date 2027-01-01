@@ -50,6 +50,7 @@ plx_session = { path = "../session" }
 plx_media = { path = "../media", default-features = false }
 plx_appkit = { path = "../appkit" }
 plx_jellyfin = { path = "../jellyfin", optional = true }
+plx_videolibarr = { path = "../videolibarr" }
 serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
 
 [dev-dependencies]

@@ -510,6 +510,7 @@ fn mount_page(
         SettingsPage::SubtitleStyle => Box::new(super::preferences::SubtitleStylePage::new(entry, &cx.views.inputs)),
         SettingsPage::PlayerHud => Box::new(super::hud_settings::HudPage::new(entry)),
         SettingsPage::Diagnostics => Box::new(diagnostics::DiagnosticsPage::new(entry)),
+        SettingsPage::Videolibarr => Box::new(super::videolibarr::settings::VideolibarrSettingsScreen::new(entry)),
         SettingsPage::WatchParty => Box::new(super::watch_party::PartyPage::new(entry, cx.views.inputs)),
         #[cfg(feature = "finnative")]
         SettingsPage::WatchPartyJoin => Box::new(super::watch_party::finnative::RoomsPage::new(entry)),
@@ -1110,6 +1111,7 @@ enum RootId {
     Legal,
     About,
     Extension(u32),
+    Videolibarr,
 }
 
 /// The first key of the per-server switches: past every fixed [`RootId`] key.
@@ -1133,6 +1135,7 @@ impl FormId for RootId {
             RootId::Diagnostics => 12,
             RootId::Extension(_) => 14,
             RootId::UpdateCheck => 15,
+            RootId::Videolibarr => 16,
             // the base; `root_form` adds the position (`item_keyed`)
             RootId::Plaintext(_) => PLAINTEXT_KEY_BASE,
         })
@@ -1156,6 +1159,7 @@ impl FormId for RootId {
             RootId::Legal => "legal",
             RootId::About => "about",
             RootId::Extension(_) => "extension",
+            RootId::Videolibarr => "videolibarr",
         })
     }
 }
@@ -1352,6 +1356,7 @@ fn sentence_for_row(id: Option<&RootId>, ext: Option<&crate::registry::Extension
             .map(|r| Cow::Owned(r.detail.clone()))
             .unwrap_or_else(|| Cow::Borrowed(msg::settings_root_copy())),
         Some(RootId::Plaintext(_)) | None => Cow::Borrowed(msg::settings_root_copy()),
+        Some(RootId::Videolibarr) => Cow::Borrowed("Онлайн-каталог TMDB/CUB, поиск раздач и TorrServer."),
     }
 }
 
@@ -1508,6 +1513,26 @@ fn root_form_with_extension(inputs: &RootInputs, extension_row: Option<&crate::r
             row,
         );
     }
+    support = support.item(
+        RootId::Videolibarr,
+        RowKind::Nav(SettingsPage::Videolibarr),
+        Action::Door,
+        {
+            let cfg = plx_videolibarr::videolibarr::config::current();
+            let val = if cfg.is_configured() {
+                plx_videolibarr::videolibarr::i18n::settings_subtitle_connected(
+                    cfg.default_source.label(),
+                    &cfg.normalized_url(),
+                )
+            } else {
+                plx_videolibarr::videolibarr::i18n::settings_subtitle_unconfigured().to_owned()
+            };
+            Row::new(plx_videolibarr::videolibarr::i18n::settings_title())
+                .value(val)
+                .server_value()
+                .chevron(true)
+        },
+    );
     support = support.item(
         RootId::About,
         RowKind::Nav(SettingsPage::About),

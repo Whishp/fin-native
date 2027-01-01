@@ -1,0 +1,29 @@
+name: Videolibarr ARM IPK
+
+on:
+  push:
+    branches: [feat/videolibarr]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: videolibarr-ipk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipk:
+    name: Build ARM debug IPK (side-by-side install)
+    uses: ./.github/workflows/build-package.yml
+    with:
+      ref: ${{ github.sha }}
+      flavor: debug
+      telemetry: none
+      artifact: videolibarr-ipk
+      homebrew-manifest: false
+      source-asset: false
+      caches: true
+      fwcompat: false
+      upload-debug-files: false
+      sentry-release: false

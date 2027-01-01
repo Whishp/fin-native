@@ -1048,6 +1048,7 @@ dependencies = [
  "plx_session",
  "plx_telemetry",
  "plx_ui",
+ "plx_videolibarr",
  "serde_json",
 ]
 
@@ -1103,6 +1104,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "plx_videolibarr"
+version = "0.0.0"
+dependencies = [
+ "plx_base",
+ "plx_jellyfin",
+ "plx_machine",
+ "plx_net",
+ "plx_os",
+ "plx_plex",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plxnative-modules"
 version = "0.3.0"
 dependencies = [
@@ -1128,6 +1143,7 @@ dependencies = [
  "plx_shell_sdl",
  "plx_telemetry",
  "plx_ui",
+ "plx_videolibarr",
  "serde",
  "serde_json",
  "xxhash-rust",

@@ -1597,6 +1597,40 @@ pub enum ContentReq {
 /// overlays, which share a key ladder and a transport rule. These share nothing: two are read-only
 /// `Style::Alert` sheets (one with a page cursor, one with none), one is a `Style::Compact` menu
 /// anchored to a button whose OK navigates.
+/// Arguments for Videolibarr's Release & File Picker modal (`FinArg::OnlineReleases`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnlineReleasesArg {
+    pub host: InstanceId,
+    pub sid: plx_plex::plex::ServerId,
+    pub rk: String,
+    pub title: String,
+    pub year: Option<i32>,
+    pub is_series: bool,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub resume_ms: i64,
+}
+
+impl LogicalState for OnlineReleasesArg {
+    fn write(&self, c: &mut Canon) {
+        c.u32(self.host.0)
+            .u32(u32::from(self.sid.raw()))
+            .str(&self.rk)
+            .str(&self.title)
+            .bool(self.year.is_some())
+            .u32(self.year.unwrap_or(0) as u32)
+            .bool(self.is_series)
+            .bool(self.season.is_some())
+            .u32(self.season.unwrap_or(0) as u32)
+            .bool(self.episode.is_some())
+            .u32(self.episode.unwrap_or(0) as u32)
+            .u64(self.resume_ms.max(0) as u64);
+    }
+    fn probe(&self, out: &mut String) {
+        out.push_str("videolibarr_releases_arg");
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ContentPanel {
     /// *Also available* (`screens::alt_sources`), anchored to the drawn rect of the pill that
@@ -1643,6 +1677,8 @@ pub enum ContentPanel {
     /// `opener` that control, the page's entry and element, which the page leaves out of its own pass and the opener lift
     /// draws. It takes no subject: the filter is the page's own.
     LiveTvFilter { chosen: crate::livetv::browse::Filter, anchor: [u32; 4], opener: (plx_machine::machine::EntryId, u32) },
+    /// Videolibarr release & file picker modal (`screens::videolibarr::releases`).
+    OnlineReleases { season: Option<i32>, episode: Option<i32>, resume_ms: i64 },
 }
 
 impl ContentPanel {
@@ -1724,6 +1760,24 @@ impl ContentPanel {
             Self::Bio => (Style::Alert, AppArg::PersonBio),
             Self::CollectionAbout => (Style::Alert, AppArg::CollectionAbout),
             Self::CatalogAbout => (Style::Alert, AppArg::CatalogAbout),
+            Self::OnlineReleases { season, episode, resume_ms } => {
+                let (sid, rk) = subject?;
+                let oid = plx_videolibarr::videolibarr::id::OnlineId::parse_rk(rk);
+                (
+                    Style::Alert,
+                    AppArg::Fin(crate::playlists::FinArg::OnlineReleases(OnlineReleasesArg {
+                        host,
+                        sid,
+                        rk: rk.to_string(),
+                        title: String::new(),
+                        year: None,
+                        is_series: oid.is_some_and(|o| o.kind() == plx_videolibarr::videolibarr::models::OnlineKind::Series),
+                        season,
+                        episode,
+                        resume_ms,
+                    })),
+                )
+            }
         })
     }
 }
@@ -3499,6 +3553,9 @@ where
                 Family::FirstRunConsent,
                 SettingsPage::ConsentStage(*stage),
             )),
+            AppArg::Fin(crate::playlists::FinArg::OnlineReleases(arg)) => Box::new(
+                crate::videolibarr::releases::OnlineReleasesScreen::new(entry, arg.clone()),
+            ),
             AppArg::Fin(arg) => crate::playlists::mount(entry, arg),
             AppArg::Extension(_) => Box::new(InertExtensionScreen),
         }
@@ -4448,6 +4505,7 @@ mod a11y_coverage_tests {
                 SettingsPage::ConsentStage(_) => Covered("Settings::ConsentStage", || surface(SettingsPage::ConsentStage(0))),
                 SettingsPage::Picker(_) => Covered("Settings::Picker", || surface(SettingsPage::Picker(PickerKind::Quality))),
                 SettingsPage::Diagnostics => Covered("Settings::Diagnostics", || surface(SettingsPage::Diagnostics)),
+                SettingsPage::Videolibarr => Covered("Settings::Videolibarr", || surface(SettingsPage::Videolibarr)),
                 SettingsPage::PlayerHud => Covered("Settings::PlayerHud", || surface(SettingsPage::PlayerHud)),
                 SettingsPage::HudGallery => Covered("Settings::HudGallery", || surface(SettingsPage::HudGallery)),
                 SettingsPage::HudDetail(_) => Covered("Settings::HudDetail", crate::hud_settings::tests::hud_detail_conforms),

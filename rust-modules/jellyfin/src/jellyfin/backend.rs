@@ -88,6 +88,15 @@ pub fn install() -> Arc<JfBackend> {
         .clone()
 }
 
+/// Create the shared Jellyfin backend without installing it directly, so a wrapper
+/// (e.g. `plx_videolibarr::CompositeBackend`) can delegate to it while keeping `INSTANCE` live.
+pub fn create() -> (Arc<JfBackend>, Box<dyn Backend>) {
+    let b = INSTANCE
+        .get_or_init(|| Arc::new(JfBackend::default()))
+        .clone();
+    (b.clone(), Box::new(Shared(b)))
+}
+
 /// The installed backend, if [`install`] ran.
 pub fn instance() -> Option<Arc<JfBackend>> {
     INSTANCE.get().cloned()

@@ -20,14 +20,17 @@ pub enum FinCtl {
     Unfavorite,
     /// opens the user's playlists to add the page's item to one (the item menu's *Add to Playlist*)
     AddToPlaylist,
+    /// Videolibarr release & file picker modal (online titles)
+    OnlineReleases,
 }
 
 /// The faces' ids sit at the top of the hero's elem range, far from upstream's, which grow up from 0.
+pub const ELEM_ONLINE_RELEASES: u32 = HERO_ELEM_RANGE_END - 4;
 pub const ELEM_ADD_TO_PLAYLIST: u32 = HERO_ELEM_RANGE_END - 3;
 pub const ELEM_FAVORITE: u32 = HERO_ELEM_RANGE_END - 2;
 pub const ELEM_UNFAVORITE: u32 = HERO_ELEM_RANGE_END - 1;
 
-const ALL: [FinCtl; 3] = [FinCtl::Favorite, FinCtl::Unfavorite, FinCtl::AddToPlaylist];
+const ALL: [FinCtl; 4] = [FinCtl::Favorite, FinCtl::Unfavorite, FinCtl::AddToPlaylist, FinCtl::OnlineReleases];
 
 impl FinCtl {
     pub const fn elem(self) -> u32 {
@@ -35,6 +38,7 @@ impl FinCtl {
             FinCtl::Favorite => ELEM_FAVORITE,
             FinCtl::Unfavorite => ELEM_UNFAVORITE,
             FinCtl::AddToPlaylist => ELEM_ADD_TO_PLAYLIST,
+            FinCtl::OnlineReleases => ELEM_ONLINE_RELEASES,
         }
     }
     /// The accessibility word (`detail.hero.<word>`). Kept out of `HeroCtl::a11y_name`'s own table so
@@ -45,6 +49,7 @@ impl FinCtl {
             FinCtl::Favorite => "favorite",
             FinCtl::Unfavorite => "unfavorite",
             FinCtl::AddToPlaylist => "add_to_playlist",
+            FinCtl::OnlineReleases => "online_releases",
         }
     }
     /// Both faces write the server's favourite, so the page never seats itself on one. *Add to
@@ -52,7 +57,7 @@ impl FinCtl {
     pub const fn writes_account(self) -> bool {
         match self {
             FinCtl::Favorite | FinCtl::Unfavorite => true,
-            FinCtl::AddToPlaylist => false,
+            FinCtl::AddToPlaylist | FinCtl::OnlineReleases => false,
         }
     }
     /// The icon and the words of the face, for its round button and its row under ….
@@ -61,6 +66,7 @@ impl FinCtl {
             FinCtl::Favorite => (Icon::Heart, plx_os::i18n::msg::browse_jf_favorite_add_c()),
             FinCtl::Unfavorite => (Icon::HeartFill, plx_os::i18n::msg::browse_jf_favorite_remove_c()),
             FinCtl::AddToPlaylist => (Icon::Collection, plx_os::i18n::msg::browse_jf_playlist_add_c()),
+            FinCtl::OnlineReleases => (Icon::Collection, plx_videolibarr::videolibarr::i18n::hero_releases_c()),
         }
     }
     fn other(self) -> Self {
@@ -68,6 +74,7 @@ impl FinCtl {
             FinCtl::Favorite => FinCtl::Unfavorite,
             FinCtl::Unfavorite => FinCtl::Favorite,
             FinCtl::AddToPlaylist => FinCtl::AddToPlaylist,
+            FinCtl::OnlineReleases => FinCtl::OnlineReleases,
         }
     }
 }
@@ -84,7 +91,11 @@ pub fn of_a11y_name(word: &str) -> Option<HeroCtl> {
 /// server keeps favourites (`HeroSet::favorite`). A Jellyfin page has no bookmark, so the toggle keeps a
 /// round button wherever the row has room for two.
 pub fn action(set: HeroSet) -> Option<HeroCtl> {
-    set.favorite.map(|on| HeroCtl::Fin(if on { FinCtl::Unfavorite } else { FinCtl::Favorite }))
+    if let Some(on) = set.favorite {
+        return Some(HeroCtl::Fin(if on { FinCtl::Unfavorite } else { FinCtl::Favorite }));
+    }
+    plx_videolibarr::videolibarr::config::is_configured()
+        .then_some(HeroCtl::Fin(FinCtl::OnlineReleases))
 }
 
 /// *Add to Playlist*, the last of [`super::hero::actions`] (a new action goes at the end, so it is the
@@ -117,6 +128,27 @@ impl DetailScreen {
         meta: super::Page<'_>,
     ) {
         let Some(d) = self.detail(meta) else { return };
+        if ctl == FinCtl::OnlineReleases {
+            let (season, episode, resume_ms) = if d.is_show {
+                let ep = d.play_episode();
+                (
+                    ep.map(|e| e.season as i32),
+                    ep.map(|e| e.index as i32),
+                    ep.map_or(0, |e| e.resume_ms),
+                )
+            } else {
+                (None, None, d.resume_ms)
+            };
+            self.content(
+                fx,
+                crate::registry::ContentReq::Panel(crate::registry::ContentPanel::OnlineReleases {
+                    season,
+                    episode,
+                    resume_ms,
+                }),
+            );
+            return;
+        }
         if ctl != FinCtl::AddToPlaylist {
             let act = ItemMenuAction::fin_mark(&d.rk, ctl == FinCtl::Favorite);
             fx.push(menu_action(act, d.sid));

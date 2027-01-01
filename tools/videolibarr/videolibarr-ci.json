@@ -1,0 +1,67 @@
+{
+  "_doc": "Videolibarr fork CI & workspace glue. sync-upstream.py reapplies this cleanly after every merge from upstream (tiper/fin-native).",
+  "module_layers": {
+    "new_sections": [
+      {
+        "before": "telemetry",
+        "text": "[videolibarr]\n# Videolibarr fork: workspace crate `plx_videolibarr` (rust-modules/videolibarr/).\n# Wraps `plx_jellyfin::JfBackend` via `CompositeBackend`, adding TMDB/CUB catalog,\n# unified Search & Continue Watching, release search/voiceovers, downloads and TorrServer playback.\nuses = base machine os net plex jellyfin\nmembers = videolibarr\n\n"
+      }
+    ],
+    "add_use": {
+      "after": "jellyfin",
+      "token": "videolibarr",
+      "sections": [
+        "screens",
+        "app"
+      ]
+    }
+  },
+  "staticlib_test": {
+    "file": "ci/test_no_host_staticlib.py",
+    "inserts": [
+      {
+        "name": "LAYER_CRATES",
+        "after": "plx_jellyfin",
+        "token": "plx_videolibarr"
+      },
+      {
+        "name": "WORKSPACE_FILES",
+        "after": "jellyfin",
+        "token": "videolibarr"
+      }
+    ]
+  },
+  "budget_overrides": {
+    "binary_bytes": {
+      "limit": 26500000,
+      "measured": 25300000,
+      "measured_on": "2027-01-01",
+      "headroom": "Videolibarr fork: adds plx_videolibarr crate and release picker screen on top of FinNative."
+    }
+  },
+  "owned_prefixes": [
+    "rust-modules/videolibarr/",
+    "rust-modules/screens/src/videolibarr/",
+    "tools/videolibarr/",
+    ".github/workflows/videolibarr-"
+  ],
+  "allowed_upstream_files": [
+    "ci/build-budgets.json",
+    "ci/module-layers.ini",
+    "ci/test_no_host_staticlib.py",
+    "rust-modules/Cargo.lock",
+    "rust-modules/Cargo.toml",
+    "rust-modules/jellyfin/src/jellyfin/backend.rs",
+    "rust-modules/screens/Cargo.toml",
+    "rust-modules/screens/src/detail/finnative_hero.rs",
+    "rust-modules/screens/src/detail/mod.rs",
+    "rust-modules/screens/src/family.rs",
+    "rust-modules/screens/src/lib.rs",
+    "rust-modules/screens/src/playlists/mod.rs",
+    "rust-modules/screens/src/registry.rs",
+    "rust-modules/screens/src/settings.rs",
+    "rust-modules/src/app/bootstrap/effects.rs",
+    "rust-modules/src/app/finnative.rs",
+    "rust-modules/ui/src/table.rs"
+  ]
+}

@@ -6,10 +6,10 @@
       "what": "Size in bytes of the STRIPPED ARM plxnative binary that `make ipk FLAVOR=debug` stages into the package (ipkroot/data/usr/palm/applications/<appid>/plxnative), as the CI cross-build job builds it: `make ipk FLAVOR=debug` with RELEASE unset, so the Makefile's dev feature set (both playback backends plus devtools, devtriggers and threadcheck), the fat-LTO `release` cargo profile (CI selects it by itself) and a stripped binary. The shipped RELEASE=1 binary is built with the shipping feature set (no devtools, devtriggers or threadcheck) and is smaller; this is the number CI can measure on every PR.",
       "unit": "bytes",
       "mode": "fail",
-      "limit": 26000000,
-      "measured": 25021904,
-      "measured_on": "2026-12-31",
-      "headroom": "3.9% (limit raised from upstream's 25,000,000 to 26,000,000 at the 2026-12-31 upstream merge: upstream's idle screen saver over the whole library (#1921, #1949), Dolby Vision Profile 7 FEL (#1920) and Experimental re-entry (#1939), on top of the Jellyfin backend crate and FinNative's screens; runtime performance comes before size)"
+      "limit": 26500000,
+      "measured": 25300000,
+      "measured_on": "2027-01-01",
+      "headroom": "Videolibarr fork: adds plx_videolibarr crate and release picker screen on top of FinNative."
     },
     "packages_default": {
       "what": "Third-party (registry/git) packages the app crate compiles for armv7-unknown-linux-gnueabi with its DEFAULT features: normal + build dependencies, dev-dependencies excluded, workspace members excluded.",

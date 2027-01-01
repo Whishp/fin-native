@@ -21,7 +21,7 @@ pub(crate) mod syncplay;
 /// installed in unit tests, which drive the Plex paths against their own fakes.
 pub(crate) fn install_seams() {
     #[cfg(not(test))]
-    plx_jellyfin::jellyfin::backend::install();
+    plx_videolibarr::videolibarr::install();
     scrub_thumbs::install();
 }
 

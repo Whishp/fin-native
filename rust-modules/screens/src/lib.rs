@@ -49,5 +49,6 @@ pub mod hud_settings; // the Player HUD page: installed packages, the drop folde
 pub mod watch_party;
 pub mod watchlist;
 pub mod playlists; // FinNative: the playlists' picker, name page and edit page
+pub mod videolibarr; // Videolibarr: release/voiceover picker and settings screen
 /// The Live TV page (the strip's "TV en directo"): the server's channels as a poster grid.
 pub mod livetv;

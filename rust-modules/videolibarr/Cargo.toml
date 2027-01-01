@@ -1,0 +1,25 @@
+[package]
+name = "plx_videolibarr"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Videolibarr online catalog, release/voiceover search, downloads and TorrServer playback layer."
+repository = "https://github.com/Whishp/fin-native"
+publish = false
+
+[lib]
+name = "plx_videolibarr"
+crate-type = ["rlib"]
+
+[dependencies]
+plx_base = { path = "../base" }
+plx_jellyfin = { path = "../jellyfin" }
+plx_machine = { path = "../machine" }
+plx_net = { path = "../net" }
+plx_os = { path = "../os" }
+plx_plex = { path = "../plex", features = ["alt-backend"] }
+serde = { version = "1", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "1", default-features = false, features = ["alloc", "std"] }
+
+[lints]
+workspace = true

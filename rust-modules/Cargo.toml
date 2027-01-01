@@ -17,6 +17,7 @@ members = [
     "ui",
     "plex",
     "jellyfin",
+    "videolibarr",
     "telemetry",
     "data",
     "session",
@@ -311,6 +312,7 @@ plx_appkit = { path = "appkit" }
 # test binary. FinNative: every build of this repository is the Jellyfin app (see README.md).
 plx_screens = { path = "screens", features = ["finnative"] }
 plx_jellyfin = { path = "jellyfin" }
+plx_videolibarr = { path = "videolibarr" }
 # The shell_sdl layer (ci/module-layers.ini `[shell_sdl]`): the stock-SDL shell the application opens its
 # window through: SDL's init, the window and its GL context, the swap, the event queue, the stock
 # key, pointer, wheel and text layouts of both SDLs, and the synthetic events pushed back onto the

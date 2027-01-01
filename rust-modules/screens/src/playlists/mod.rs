@@ -123,6 +123,8 @@ pub enum FinArg {
     Name(NameArg),
     /// The *Edit Playlist* page.
     Edit(EditArg),
+    /// Videolibarr release & file picker modal (mounted directly in `registry.rs`).
+    OnlineReleases(crate::registry::OnlineReleasesArg),
 }
 
 /// The heartbeat words of the two pages (`route=`); the picker, a surface, is `overlay=` [`picker::WORD`].
@@ -137,6 +139,7 @@ impl FinArg {
             FinArg::AddTo(_) => 1000,
             FinArg::Name(_) => 1001,
             FinArg::Edit(_) => 1002,
+            FinArg::OnlineReleases(_) => 1003,
         }
     }
 
@@ -147,6 +150,7 @@ impl FinArg {
             FinArg::AddTo(_) => ("", ProbeKind::Surface),
             FinArg::Name(_) => (NAME_WORD, ProbeKind::Generic),
             FinArg::Edit(_) => (EDIT_WORD, ProbeKind::Generic),
+            FinArg::OnlineReleases(_) => ("", ProbeKind::Surface),
         }
     }
 }
@@ -190,6 +194,10 @@ impl LogicalState for FinArg {
             FinArg::Edit(arg) => {
                 c.u32(2).str(&arg.playlist).str(&arg.title);
             }
+            FinArg::OnlineReleases(arg) => {
+                c.u32(3);
+                arg.write(c);
+            }
         }
     }
     fn probe(&self, out: &mut String) {
@@ -204,6 +212,7 @@ pub fn mount<H: PlaylistHost>(entry: EntryId, arg: &FinArg) -> Box<dyn Screen<H>
         FinArg::AddTo(arg) => Box::new(picker::PickerScreen::new(entry, arg.clone(), src)),
         FinArg::Name(arg) => Box::new(name::NameScreen::new(entry, arg.clone(), src)),
         FinArg::Edit(arg) => Box::new(edit::EditScreen::new(entry, arg.clone(), src)),
+        FinArg::OnlineReleases(_) => unreachable!("mounted by registry.rs"),
     }
 }
 
@@ -225,6 +234,7 @@ pub(crate) fn conformance(arg: &FinArg) -> (&'static str, fn() -> plx_ui::a11y::
         FinArg::AddTo(_) => ("Fin::AddTo", picker::tests::picker_conforms),
         FinArg::Name(_) => ("Fin::Name", name::tests::name_conforms),
         FinArg::Edit(_) => ("Fin::Edit", edit::tests::edit_conforms),
+        FinArg::OnlineReleases(_) => ("Fin::OnlineReleases", plx_ui::a11y::Namespaces::default),
     }
 }
 

@@ -80,6 +80,8 @@ pub enum SettingsPage {
     SubtitleStyle,
     WatchParty,
     WatchPartyJoin,
+    /// Videolibarr catalog & online-streaming configuration page.
+    Videolibarr,
 }
 
 /// Which preference a [`SettingsPage::Picker`] edits. The parent page (`Playback` for the local ones,
@@ -163,7 +165,8 @@ impl SettingsPage {
             | SettingsPage::HudDetail(_)
             | SettingsPage::HudAbout(_)
             | SettingsPage::WatchParty
-            | SettingsPage::WatchPartyJoin => true,
+            | SettingsPage::WatchPartyJoin
+            | SettingsPage::Videolibarr => true,
             SettingsPage::HudPreview(_) | SettingsPage::SubtitleStyle | SettingsPage::ConsentStage(_) => false,
         }
     }
@@ -232,6 +235,7 @@ impl ScreenArg for SettingsPage {
             SettingsPage::Diagnostics => 121,
             SettingsPage::WatchParty => 123,
             SettingsPage::WatchPartyJoin => 124,
+            SettingsPage::Videolibarr => 126,
         })
     }
     fn title(&self) -> Option<&str> {
@@ -281,6 +285,7 @@ impl LogicalState for SettingsPage {
             | SettingsPage::SubtitleStyle
             | SettingsPage::WatchParty
             | SettingsPage::WatchPartyJoin
+            | SettingsPage::Videolibarr
             | SettingsPage::About => 0,
             SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) => *i,
             SettingsPage::Picker(kind) => *kind as u8,
@@ -316,6 +321,7 @@ impl LogicalState for SettingsPage {
             SettingsPage::Diagnostics => "diagnostics",
             SettingsPage::WatchParty => "watch-party",
             SettingsPage::WatchPartyJoin => "watch-party-join",
+            SettingsPage::Videolibarr => "videolibarr",
         });
         if let SettingsPage::Document(i) | SettingsPage::Preview(i) | SettingsPage::ConsentStage(i) = self {
             out.push_str(&format!("[{i}]"));
@@ -514,6 +520,7 @@ mod tests {
             SettingsPage::SubtitleStyle,
             SettingsPage::WatchParty,
             SettingsPage::WatchPartyJoin,
+            SettingsPage::Videolibarr,
         ];
         let mut ids: Vec<u32> = pages.iter().map(|p| plx_ui::screen::ScreenArg::id(p).0).collect();
         ids.sort_unstable();

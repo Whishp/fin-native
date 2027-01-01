@@ -5477,6 +5477,20 @@ impl DetailScreen {
                 ),
             }
         } else {
+            if plx_videolibarr::videolibarr::id::is_online_rk(&d.rk)
+                && !plx_videolibarr::videolibarr::playback::has_ready_stream(&d.rk)
+            {
+                let resume_ms = if from_start { 0 } else { d.resume_ms };
+                self.content(
+                    fx,
+                    ContentReq::Panel(ContentPanel::OnlineReleases {
+                        season: None,
+                        episode: None,
+                        resume_ms,
+                    }),
+                );
+                return true;
+            }
             let play = self.selected().map_or_else(
                 || PlayIntent::Item {
                     sid: plx_media::route::item_sid(d.sid),
@@ -5523,6 +5537,20 @@ impl DetailScreen {
         fx: &mut Effects<'_, H>,
     ) -> bool {
         let Some(ep) = episode else { return false };
+        if plx_videolibarr::videolibarr::id::is_online_rk(&ep.rk)
+            && !plx_videolibarr::videolibarr::playback::has_ready_stream(&ep.rk)
+        {
+            let resume_ms = if from_start { 0 } else { ep.resume_ms };
+            self.content(
+                fx,
+                ContentReq::Panel(ContentPanel::OnlineReleases {
+                    season: Some(ep.season as i32),
+                    episode: Some(ep.index as i32),
+                    resume_ms,
+                }),
+            );
+            return true;
+        }
         // Clone the complete command/request payload before the store write. `Detail` and
         // `Episode` live in the metadata store's replaceable slot; no borrow of either may cross a
         // mutation, even when this particular command currently replaces only NowPlaying.
