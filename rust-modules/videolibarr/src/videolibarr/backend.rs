@@ -680,8 +680,8 @@ impl Backend for CompositeBackend {
                 kind: "movie".to_owned(),
                 title: i18n::catalog_tab_title().to_owned(),
                 size: 200,
-                agent: String::new(),
-                scanner: String::new(),
+                agent: "tv.plex.agents.none".to_owned(),
+                scanner: "Plex Video Files".to_owned(),
             });
             mc.size = mc.directory.len() as i64;
             mc.total_size = mc.size;

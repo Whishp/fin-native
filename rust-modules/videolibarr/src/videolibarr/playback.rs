@@ -192,6 +192,7 @@ pub fn has_ready_stream(rk: &str) -> bool {
 /// Build the `Media` model entry for an online item (used by `metadata` and `mde_decision`).
 pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
     let active = get_or_restore(rk);
+    let has_active = active.is_some();
     let (decl, size, dur, title) = match active {
         Some(a) => (
             a.decl,
@@ -215,7 +216,9 @@ pub fn media_for(rk: &str, duration_ms: i64, decision: Option<&str>) -> Media {
         ),
     };
 
-    let (width, height, res) = if decl.is_4k {
+    let (width, height, res) = if !has_active {
+        (0, 0, "")
+    } else if decl.is_4k {
         (3840, 2160, "4k")
     } else {
         (1920, 1080, "1080")

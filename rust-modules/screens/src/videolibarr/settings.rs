@@ -101,20 +101,21 @@ impl VideolibarrSettingsScreen {
         let top = layout.content.y + 40.0;
         let gap = theme::space::MD;
         let btn_h = layout.action.h;
+        let btn_w = w.min(560.0);
         match elem {
             ELEM_URL => Some(Rect::new(x, top, w, FIELD_H)),
             ELEM_KEY => Some(Rect::new(x, top + FIELD_H + gap, w, FIELD_H)),
-            ELEM_SOURCE => Some(Rect::new(x, top + 2.0 * (FIELD_H + gap) + 12.0, 440.0, btn_h)),
+            ELEM_SOURCE => Some(Rect::new(x, top + 2.0 * (FIELD_H + gap) + 12.0, btn_w, btn_h)),
             ELEM_HINT => Some(Rect::new(
                 x,
                 top + 2.0 * (FIELD_H + gap) + 12.0 + btn_h + gap,
-                440.0,
+                btn_w,
                 btn_h,
             )),
             ELEM_SAVE => Some(Rect::new(
                 x,
                 top + 2.0 * (FIELD_H + gap) + 12.0 + 2.0 * (btn_h + gap),
-                440.0,
+                btn_w,
                 btn_h,
             )),
             _ => None,

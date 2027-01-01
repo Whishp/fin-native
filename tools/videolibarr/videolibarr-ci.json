@@ -61,6 +61,7 @@
     "rust-modules/screens/src/registry.rs",
     "rust-modules/screens/src/settings.rs",
     "rust-modules/src/app/bootstrap/effects.rs",
+    "rust-modules/src/app/chrome.rs",
     "rust-modules/src/app/finnative.rs",
     "rust-modules/ui/src/table.rs"
   ]

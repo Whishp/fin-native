@@ -30,6 +30,8 @@ CI_FILES = [
 
 
 def run(cmd: list[str], cwd: Path = ROOT, check: bool = True) -> subprocess.CompletedProcess[str]:
+    if cmd and cmd[0] == "git":
+        cmd = ["git", "-c", "core.filemode=false", *cmd[1:]]
     r = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True)
     if check and r.returncode != 0:
         msg = (r.stderr or r.stdout).strip()

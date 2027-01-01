@@ -187,7 +187,7 @@ impl ChromeSnapshot {
                 widgets::TAB_KEY_HOME => TabFace::Label(plx_os::i18n::msg::browse_chrome_home().into()),
                 widgets::TAB_KEY_MOVIES => TabFace::Label(plx_os::i18n::msg::browse_kind_movies().into()),
                 widgets::TAB_KEY_SHOWS => TabFace::Label(plx_os::i18n::msg::browse_kind_tv_shows().into()),
-                widgets::TAB_KEY_VIDEOS => TabFace::Label(plx_os::i18n::msg::browse_kind_videos().into()),
+                widgets::TAB_KEY_VIDEOS => TabFace::Label(super::finnative::videos_tab_label().into()),
                 widgets::TAB_KEY_LIVETV => TabFace::Label(plx_os::i18n::msg::browse_chrome_live_tv().into()),
                 widgets::TAB_KEY_WATCHLIST if super::finnative::favorites_tab() => TabFace::Icon(Icon::Heart),
                 widgets::TAB_KEY_WATCHLIST => TabFace::Icon(Icon::Bookmark),

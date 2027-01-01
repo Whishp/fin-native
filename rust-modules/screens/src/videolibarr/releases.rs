@@ -274,6 +274,7 @@ pub struct OnlineReleasesScreen {
     voice_inflight: usize,
     focus_dwell_idx: Option<usize>,
     focus_dwell_elapsed: f32,
+    seat_first_row: bool,
     tx: Sender<WorkerMsg>,
     rx: Receiver<WorkerMsg>,
 }
@@ -307,6 +308,7 @@ impl OnlineReleasesScreen {
             voice_inflight: 0,
             focus_dwell_idx: None,
             focus_dwell_elapsed: 0.0,
+            seat_first_row: false,
             tx,
             rx,
         };
@@ -637,6 +639,11 @@ impl OnlineReleasesScreen {
                     self.voice_done = vec![false; n];
                     self.voice_queue.clear();
                     self.rebuild_visible();
+                    if !self.visible_idx.is_empty() {
+                        self.seat_first_row = true;
+                        self.table.sel = 0;
+                        self.table.list_focused = true;
+                    }
                     for i in 0..INITIAL_VOICE_PREFETCH.min(self.visible_idx.len()) {
                         let ridx = self.visible_idx[i];
                         self.queue_voice_index(ridx, false);
@@ -874,6 +881,7 @@ impl<H: ReleasesHost> Machine<H> for OnlineReleasesScreen {
                 Handled::Yes
             }
             ScreenEvent::FocusMoved { to, .. } => {
+                self.seat_first_row = false;
                 if to.entry == self.entry && to.elem >= ELEM_ROW_BASE {
                     let row = (to.elem - ELEM_ROW_BASE) as usize;
                     self.table.sel = row as i32;
@@ -1065,6 +1073,9 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
     }
 
     fn reconcile(&self, want: FocusKey<u32>, _: &Cx<'_, H>) -> FocusKey<u32> {
+        if self.seat_first_row && self.row_count() > 0 {
+            return self.key(ELEM_ROW_BASE);
+        }
         if want.entry == self.entry {
             if want.elem >= ELEM_ROW_BASE {
                 let count = self.row_count();

@@ -175,6 +175,16 @@ pub(crate) fn favorites_tab() -> bool {
     plx_plex::plex::alt_installed()
 }
 
+/// Label for the `SecKind::Video` pill on the top strip (`chrome.rs`): shows «Каталог» / «Catalog»
+/// when Videolibarr is configured (our virtual catalog section), keeping stock «Videos» otherwise.
+pub(crate) fn videos_tab_label() -> &'static str {
+    if plx_videolibarr::videolibarr::config::is_configured() {
+        plx_videolibarr::videolibarr::i18n::catalog_tab_title()
+    } else {
+        plx_os::i18n::msg::browse_kind_videos()
+    }
+}
+
 /// The account chip's live name and avatar (`chrome.rs`'s `ChromeSnapshot`). An alternative
 /// backend names who is signed in, and its answer is the live one: the published profile keeps
 /// the name and avatar as of the switch, so a change the server announced later
