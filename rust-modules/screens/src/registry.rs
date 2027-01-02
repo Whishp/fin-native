@@ -1609,6 +1609,7 @@ pub struct OnlineReleasesArg {
     pub season: Option<i32>,
     pub episode: Option<i32>,
     pub resume_ms: i64,
+    pub download: bool,
 }
 
 impl LogicalState for OnlineReleasesArg {
@@ -1624,7 +1625,8 @@ impl LogicalState for OnlineReleasesArg {
             .u32(self.season.unwrap_or(0) as u32)
             .bool(self.episode.is_some())
             .u32(self.episode.unwrap_or(0) as u32)
-            .u64(self.resume_ms.max(0) as u64);
+            .u64(self.resume_ms.max(0) as u64)
+            .bool(self.download);
     }
     fn probe(&self, out: &mut String) {
         out.push_str("videolibarr_releases_arg");
@@ -1678,7 +1680,7 @@ pub enum ContentPanel {
     /// draws. It takes no subject: the filter is the page's own.
     LiveTvFilter { chosen: crate::livetv::browse::Filter, anchor: [u32; 4], opener: (plx_machine::machine::EntryId, u32) },
     /// Videolibarr release & file picker modal (`screens::videolibarr::releases`).
-    OnlineReleases { season: Option<i32>, episode: Option<i32>, resume_ms: i64 },
+    OnlineReleases { season: Option<i32>, episode: Option<i32>, resume_ms: i64, download: bool },
 }
 
 impl ContentPanel {
@@ -1760,7 +1762,7 @@ impl ContentPanel {
             Self::Bio => (Style::Alert, AppArg::PersonBio),
             Self::CollectionAbout => (Style::Alert, AppArg::CollectionAbout),
             Self::CatalogAbout => (Style::Alert, AppArg::CatalogAbout),
-            Self::OnlineReleases { season, episode, resume_ms } => {
+            Self::OnlineReleases { season, episode, resume_ms, download } => {
                 let (sid, rk) = subject?;
                 let oid = plx_videolibarr::videolibarr::id::OnlineId::parse_rk(rk);
                 (
@@ -1775,6 +1777,7 @@ impl ContentPanel {
                         season,
                         episode,
                         resume_ms,
+                        download,
                     })),
                 )
             }

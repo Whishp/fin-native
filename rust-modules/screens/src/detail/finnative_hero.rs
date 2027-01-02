@@ -20,17 +20,26 @@ pub enum FinCtl {
     Unfavorite,
     /// opens the user's playlists to add the page's item to one (the item menu's *Add to Playlist*)
     AddToPlaylist,
-    /// Videolibarr release & file picker modal (online titles)
+    /// Videolibarr release & file picker modal (online titles — watch)
     OnlineReleases,
+    /// Videolibarr release picker in download mode (online titles — send to qBittorrent)
+    OnlineDownload,
 }
 
 /// The faces' ids sit at the top of the hero's elem range, far from upstream's, which grow up from 0.
+pub const ELEM_ONLINE_DOWNLOAD: u32 = HERO_ELEM_RANGE_END - 5;
 pub const ELEM_ONLINE_RELEASES: u32 = HERO_ELEM_RANGE_END - 4;
 pub const ELEM_ADD_TO_PLAYLIST: u32 = HERO_ELEM_RANGE_END - 3;
 pub const ELEM_FAVORITE: u32 = HERO_ELEM_RANGE_END - 2;
 pub const ELEM_UNFAVORITE: u32 = HERO_ELEM_RANGE_END - 1;
 
-const ALL: [FinCtl; 4] = [FinCtl::Favorite, FinCtl::Unfavorite, FinCtl::AddToPlaylist, FinCtl::OnlineReleases];
+const ALL: [FinCtl; 5] = [
+    FinCtl::Favorite,
+    FinCtl::Unfavorite,
+    FinCtl::AddToPlaylist,
+    FinCtl::OnlineReleases,
+    FinCtl::OnlineDownload,
+];
 
 impl FinCtl {
     pub const fn elem(self) -> u32 {
@@ -39,6 +48,7 @@ impl FinCtl {
             FinCtl::Unfavorite => ELEM_UNFAVORITE,
             FinCtl::AddToPlaylist => ELEM_ADD_TO_PLAYLIST,
             FinCtl::OnlineReleases => ELEM_ONLINE_RELEASES,
+            FinCtl::OnlineDownload => ELEM_ONLINE_DOWNLOAD,
         }
     }
     /// The accessibility word (`detail.hero.<word>`). Kept out of `HeroCtl::a11y_name`'s own table so
@@ -50,6 +60,7 @@ impl FinCtl {
             FinCtl::Unfavorite => "unfavorite",
             FinCtl::AddToPlaylist => "add_to_playlist",
             FinCtl::OnlineReleases => "online_releases",
+            FinCtl::OnlineDownload => "online_download",
         }
     }
     /// Both faces write the server's favourite, so the page never seats itself on one. *Add to
@@ -57,7 +68,7 @@ impl FinCtl {
     pub const fn writes_account(self) -> bool {
         match self {
             FinCtl::Favorite | FinCtl::Unfavorite => true,
-            FinCtl::AddToPlaylist | FinCtl::OnlineReleases => false,
+            FinCtl::AddToPlaylist | FinCtl::OnlineReleases | FinCtl::OnlineDownload => false,
         }
     }
     /// The icon and the words of the face, for its round button and its row under ….
@@ -67,6 +78,7 @@ impl FinCtl {
             FinCtl::Unfavorite => (Icon::HeartFill, plx_os::i18n::msg::browse_jf_favorite_remove_c()),
             FinCtl::AddToPlaylist => (Icon::Collection, plx_os::i18n::msg::browse_jf_playlist_add_c()),
             FinCtl::OnlineReleases => (Icon::Collection, plx_videolibarr::videolibarr::i18n::hero_releases_c()),
+            FinCtl::OnlineDownload => (Icon::ChevronDown, plx_videolibarr::videolibarr::i18n::hero_download_c()),
         }
     }
     fn other(self) -> Self {
@@ -75,6 +87,7 @@ impl FinCtl {
             FinCtl::Unfavorite => FinCtl::Favorite,
             FinCtl::AddToPlaylist => FinCtl::AddToPlaylist,
             FinCtl::OnlineReleases => FinCtl::OnlineReleases,
+            FinCtl::OnlineDownload => FinCtl::OnlineDownload,
         }
     }
 }
@@ -103,7 +116,11 @@ pub fn action(set: HeroSet) -> Option<HeroCtl> {
 /// server, which keeps playlists too, on a movie, show or episode. No new `HeroSet` field carries it, so
 /// upstream's `HeroSet` literals stay as they are.
 pub fn last_action(set: HeroSet) -> Option<HeroCtl> {
-    set.favorite.map(|_| HeroCtl::Fin(FinCtl::AddToPlaylist))
+    if set.favorite.is_some() {
+        return Some(HeroCtl::Fin(FinCtl::AddToPlaylist));
+    }
+    plx_videolibarr::videolibarr::config::is_configured()
+        .then_some(HeroCtl::Fin(FinCtl::OnlineDownload))
 }
 
 /// The page's `HeroSet::favorite`: a movie, show or episode, where the server keeps favourites.
@@ -128,7 +145,8 @@ impl DetailScreen {
         meta: super::Page<'_>,
     ) {
         let Some(d) = self.detail(meta) else { return };
-        if ctl == FinCtl::OnlineReleases {
+        if matches!(ctl, FinCtl::OnlineReleases | FinCtl::OnlineDownload) {
+            let download = ctl == FinCtl::OnlineDownload;
             let (season, episode, resume_ms) = if d.is_show {
                 let ep = d.play_episode();
                 (
@@ -145,6 +163,7 @@ impl DetailScreen {
                     season,
                     episode,
                     resume_ms,
+                    download,
                 }),
             );
             return;

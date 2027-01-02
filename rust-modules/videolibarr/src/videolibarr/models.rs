@@ -232,6 +232,7 @@ pub struct OnlineRelease {
     pub eps: Vec<(i32, i32)>,
     pub ru_groups: Vec<String>,
     pub voices_by_type: Vec<(String, Vec<String>)>,
+    pub voice_types: Vec<String>,
     pub no_ru_audio: Option<String>,
     pub is_banned: bool,
     pub tv_compat_warnings: Vec<String>,
@@ -320,6 +321,7 @@ impl OnlineRelease {
             eps,
             ru_groups,
             voices_by_type: Vec::new(),
+            voice_types: Vec::new(),
             no_ru_audio: None,
             is_banned,
             tv_compat_warnings,
@@ -588,10 +590,11 @@ impl OnlineRelease {
         Some(parts.join(", "))
     }
 
-    /// Clean voiceover / audio description for a release row.
+    /// Clean, compact voiceover description for a release row using standard abbreviations
+    /// (`DUB`, `MVO`, `DVO`, `AVO`, `VO`, `Orig`, `Sub`, `Ukr`).
     pub fn voices_line(&self) -> String {
-        if let Some(ref msg) = self.no_ru_audio {
-            return msg.clone();
+        if self.no_ru_audio.is_some() {
+            return "Без RU".to_owned();
         }
         if !self.voices_by_type.is_empty() {
             let formatted = format_voices_by_type(&self.voices_by_type);
@@ -599,33 +602,40 @@ impl OnlineRelease {
                 return formatted;
             }
         }
+        let page_types = canonical_voice_types(&self.voice_types);
+        let title_markers = parse_title_voice_markers(&self.title);
         if !self.ru_groups.is_empty() {
-            return self.ru_groups.join(", ");
-        }
-        let dub_tag = rutor_dub_tag(&self.title);
-        if let Some(idx) = self.title.find('|') {
-            let mut tokens: Vec<String> = Vec::new();
-            for seg in self.title[idx + 1..].split('|') {
-                let s = seg.trim();
-                if s.is_empty() || is_video_tech_segment(s) {
-                    continue;
-                }
-                let expanded = expand_audio_segment(s);
-                if expanded.is_empty() {
-                    continue;
-                }
-                if !tokens.iter().any(|t| t.eq_ignore_ascii_case(&expanded)) {
-                    tokens.push(expanded);
+            let studios = self.ru_groups.join(", ");
+            // If we know the exact single Russian voice type (from page or title), prefix it.
+            let ru_types: Vec<&str> = if !page_types.is_empty() {
+                page_types.iter().map(String::as_str).collect()
+            } else {
+                title_markers
+                    .iter()
+                    .filter_map(|m| extract_ru_type_tag(m))
+                    .collect()
+            };
+            let mut uniq_types: Vec<&str> = Vec::new();
+            for t in ru_types {
+                if !uniq_types.contains(&t) {
+                    uniq_types.push(t);
                 }
             }
-            if !tokens.is_empty() {
-                return tokens.join(" \u{b7} ");
+            if uniq_types.len() == 1 {
+                return format!("{}: {studios}", uniq_types[0]);
             }
+            if !uniq_types.is_empty() {
+                return format!("{studios} \u{b7} {}", uniq_types.join(" \u{b7} "));
+            }
+            return studios;
         }
-        if let Some(tag) = dub_tag {
-            return tag.to_owned();
+        if !page_types.is_empty() {
+            return page_types.join(" \u{b7} ");
         }
-        "Оригинал / без описания озвучки".to_owned()
+        if !title_markers.is_empty() {
+            return title_markers.join(" \u{b7} ");
+        }
+        "Без описания озвучки".to_owned()
     }
 
     /// Honest playback mode label for LG webOS online streaming in FinNative:
@@ -702,6 +712,7 @@ fn format_voices_by_type(groups: &[(String, Vec<String>)]) -> String {
     let mut mvo: Vec<String> = Vec::new();
     let mut dvo: Vec<String> = Vec::new();
     let mut avo: Vec<String> = Vec::new();
+    let mut vo: Vec<String> = Vec::new();
     let mut other: Vec<String> = Vec::new();
 
     let push_uniq = |dst: &mut Vec<String>, names: &[String]| {
@@ -718,7 +729,8 @@ fn format_voices_by_type(groups: &[(String, Vec<String>)]) -> String {
             "DUB" => push_uniq(&mut dub, names),
             "MVO" => push_uniq(&mut mvo, names),
             "DVO" => push_uniq(&mut dvo, names),
-            "AVO" | "VO" => push_uniq(&mut avo, names),
+            "AVO" => push_uniq(&mut avo, names),
+            "VO" => push_uniq(&mut vo, names),
             _ => push_uniq(&mut other, names),
         }
     }
@@ -727,16 +739,23 @@ fn format_voices_by_type(groups: &[(String, Vec<String>)]) -> String {
     mvo.retain(|n| !contains_ci(&dub, n));
     dvo.retain(|n| !contains_ci(&dub, n) && !contains_ci(&mvo, n));
     avo.retain(|n| !contains_ci(&dub, n) && !contains_ci(&mvo, n) && !contains_ci(&dvo, n));
-    other.retain(|n| {
+    vo.retain(|n| {
         !contains_ci(&dub, n)
             && !contains_ci(&mvo, n)
             && !contains_ci(&dvo, n)
             && !contains_ci(&avo, n)
     });
+    other.retain(|n| {
+        !contains_ci(&dub, n)
+            && !contains_ci(&mvo, n)
+            && !contains_ci(&dvo, n)
+            && !contains_ci(&avo, n)
+            && !contains_ci(&vo, n)
+    });
 
     let mut parts: Vec<String> = Vec::new();
     if !dub.is_empty() {
-        parts.push(format!("Дубляж: {}", dub.join(", ")));
+        parts.push(format!("DUB: {}", dub.join(", ")));
     }
     if !mvo.is_empty() {
         parts.push(format!("MVO: {}", mvo.join(", ")));
@@ -745,7 +764,10 @@ fn format_voices_by_type(groups: &[(String, Vec<String>)]) -> String {
         parts.push(format!("DVO: {}", dvo.join(", ")));
     }
     if !avo.is_empty() {
-        parts.push(format!("Автор.: {}", avo.join(", ")));
+        parts.push(format!("AVO: {}", avo.join(", ")));
+    }
+    if !vo.is_empty() {
+        parts.push(format!("VO: {}", vo.join(", ")));
     }
     if !other.is_empty() {
         parts.push(other.join(", "));
@@ -753,20 +775,202 @@ fn format_voices_by_type(groups: &[(String, Vec<String>)]) -> String {
     parts.join(" \u{b7} ")
 }
 
-fn rutor_dub_tag(title: &str) -> Option<&'static str> {
-    for seg in title.split('|').skip(1) {
-        for part in seg.split(',') {
-            match part.trim().to_ascii_uppercase().as_str() {
-                "D" | "DUB" => return Some("Дубляж"),
-                "P" | "MVO" => return Some("Проф. озвучка"),
-                "M" => return Some("Многоголосая"),
-                "L" | "AVO" => return Some("Любительская"),
-                "A" => return Some("Авторская"),
-                _ => {}
+fn canonical_voice_type(raw: &str) -> Option<&'static str> {
+    match raw.trim().to_uppercase().as_str() {
+        "DUB" | "ДБ" => Some("DUB"),
+        "MVO" | "МВО" | "ПМ" | "ЛМ" => Some("MVO"),
+        "DVO" | "ДВО" | "ПД" => Some("DVO"),
+        "AVO" | "АВО" | "АП" => Some("AVO"),
+        "VO" => Some("VO"),
+        _ => None,
+    }
+}
+
+fn canonical_voice_types(raw: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for item in raw {
+        if let Some(c) = canonical_voice_type(item) {
+            if !out.iter().any(|x| x == c) {
+                out.push(c.to_owned());
             }
         }
     }
-    None
+    // Sort so Russian voice types always precede Orig / Ukr / Sub.
+    out.sort_by_key(|m| {
+        let tail = m.split_whitespace().last().unwrap_or(m);
+        match tail.to_ascii_uppercase().as_str() {
+            "DUB" => 0u8,
+            "MVO" => 1,
+            "DVO" => 2,
+            "AVO" => 3,
+            "VO" => 4,
+            "ORIG" => 5,
+            "UKR" => 6,
+            "SUB" => 7,
+            _ => 8,
+        }
+    });
+    out
+}
+
+fn extract_ru_type_tag(marker: &str) -> Option<&'static str> {
+    let tail = marker.split_whitespace().last().unwrap_or(marker);
+    canonical_voice_type(tail)
+}
+
+fn push_unique_marker(out: &mut Vec<String>, label: String) {
+    if !label.is_empty() && !out.iter().any(|x| x.eq_ignore_ascii_case(&label)) {
+        out.push(label);
+    }
+}
+
+/// Extract compact voiceover markers (`DUB`, `MVO`, `DVO`, `AVO`, `VO`, `Orig`, `Sub`, `Ukr`)
+/// from any tracker title (RuTracker, Kinozal, NNMClub, RuTor, Tapochek).
+fn parse_title_voice_markers(title: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+
+    // 1. Scan full title for explicit voice markers (optionally prefixed with count like `3x MVO` or `2 х DUB`).
+    let tokens: Vec<&str> = title
+        .split(|c: char| {
+            c.is_whitespace() || matches!(c, '[' | ']' | '(' | ')' | ',' | '/' | '|' | '+' | ';')
+        })
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    let mut i = 0usize;
+    while i < tokens.len() {
+        let tok = tokens[i].trim_matches(|c: char| c == '.' || c == ':');
+        let up = tok.to_uppercase();
+
+        // Check `3x` / `3х` followed by a marker, or combined `3xMVO`.
+        let mut count_prefix: Option<u32> = None;
+        let mut marker_str = up.as_str();
+        let mut advance = 1usize;
+
+        if let Some(n_str) = up.strip_suffix('X').or_else(|| up.strip_suffix('Х')) {
+            if let Ok(n) = n_str.parse::<u32>() {
+                if (1..=30).contains(&n) && i + 1 < tokens.len() {
+                    let next_up = tokens[i + 1].trim_matches(|c: char| c == '.' || c == ':').to_uppercase();
+                    if canonical_voice_type(&next_up).is_some() {
+                        count_prefix = Some(n);
+                        if let Some(c) = canonical_voice_type(&next_up) {
+                            let label = if n > 1 { format!("{n}x {c}") } else { c.to_owned() };
+                            push_unique_marker(&mut out, label);
+                            i += 2;
+                            continue;
+                        }
+                    }
+                }
+            }
+        } else if let Ok(n) = up.parse::<u32>() {
+            // `3 x MVO`
+            if (1..=30).contains(&n) && i + 2 < tokens.len() {
+                let mid = tokens[i + 1].to_uppercase();
+                if mid == "X" || mid == "Х" {
+                    let next_up = tokens[i + 2].trim_matches(|c: char| c == '.' || c == ':').to_uppercase();
+                    if let Some(c) = canonical_voice_type(&next_up) {
+                        let label = if n > 1 { format!("{n}x {c}") } else { c.to_owned() };
+                        push_unique_marker(&mut out, label);
+                        i += 3;
+                        continue;
+                    }
+                }
+            }
+        } else if let Some(pos) = up.find(|c: char| c == 'X' || c == 'Х') {
+            if pos > 0 && up[..pos].chars().all(|c| c.is_ascii_digit()) {
+                if let Ok(n) = up[..pos].parse::<u32>() {
+                    let rest = &up[pos + up[pos..].chars().next().map_or(1, char::len_utf8)..];
+                    if (1..=30).contains(&n) && canonical_voice_type(rest).is_some() {
+                        count_prefix = Some(n);
+                        marker_str = rest;
+                    }
+                }
+            }
+        }
+
+        if let Some(c) = canonical_voice_type(marker_str) {
+            // Skip `[UA] DUB` / `Ukr DUB` so Ukrainian-only dub isn't mislabeled as RU DUB.
+            let prev_is_uk = i > 0
+                && matches!(
+                    tokens[i - 1].trim_matches('.').to_uppercase().as_str(),
+                    "UA" | "UKR" | "УКР"
+                );
+            let next_is_uk = i + 1 < tokens.len()
+                && matches!(
+                    tokens[i + 1].trim_matches('.').to_uppercase().as_str(),
+                    "UA" | "UKR" | "УКР"
+                );
+            if prev_is_uk || next_is_uk {
+                push_unique_marker(&mut out, "Ukr".to_owned());
+            } else {
+                let label = match count_prefix {
+                    Some(n) if n > 1 => format!("{n}x {c}"),
+                    _ => c.to_owned(),
+                };
+                push_unique_marker(&mut out, label);
+            }
+            i += advance;
+            continue;
+        }
+
+        match marker_str {
+            "ORIGINAL" | "ORIG" | "ОРИГИНАЛ" => push_unique_marker(&mut out, "Orig".to_owned()),
+            "UKR" | "УКР" | "UA" => push_unique_marker(&mut out, "Ukr".to_owned()),
+            _ => {}
+        }
+        advance = 1;
+        i += advance;
+    }
+
+    // 2. RuTor pipe-delimited shorthand tags (`| D`, `| P`, `| P2`, `| L`, `| L1`, `| L2`, `| A`, `| M`, `| Sub`, `| Ukr`).
+    if let Some(idx) = title.find('|') {
+        for seg in title[idx + 1..].split('|') {
+            let s = seg.trim();
+            if s.is_empty() || is_video_tech_segment(s) {
+                continue;
+            }
+            for piece in s.split(',') {
+                let p = piece.trim();
+                if p.is_empty() || is_video_tech_segment(p) {
+                    continue;
+                }
+                let mapped = match p.to_uppercase().as_str() {
+                    "D" | "DUB" | "ДБ" => Some("DUB"),
+                    "P" | "M" | "MVO" | "ПМ" | "МВО" | "ЛМ" => Some("MVO"),
+                    "P2" | "L2" | "DVO" | "ДВО" | "ПД" => Some("DVO"),
+                    "A" | "AVO" | "АВО" | "АП" => Some("AVO"),
+                    "L" | "L1" | "VO" => Some("VO"),
+                    "SUB" | "SUBS" => Some("Sub"),
+                    "UKR" | "UA" | "УКР" => Some("Ukr"),
+                    "ENG" | "ORIGINAL" | "ORIG" => Some("Orig"),
+                    _ => None,
+                };
+                if let Some(tag) = mapped {
+                    push_unique_marker(&mut out, tag.to_owned());
+                } else if out.is_empty() {
+                    // Keep unknown studio/audio token after `|` if no structured markers were found yet.
+                    push_unique_marker(&mut out, p.to_owned());
+                }
+            }
+        }
+    }
+
+    // Sort so Russian voice types always precede Orig / Ukr / Sub.
+    out.sort_by_key(|m| {
+        let tail = m.split_whitespace().last().unwrap_or(m);
+        match tail.to_ascii_uppercase().as_str() {
+            "DUB" => 0u8,
+            "MVO" => 1,
+            "DVO" => 2,
+            "AVO" => 3,
+            "VO" => 4,
+            "ORIG" => 5,
+            "UKR" => 6,
+            "SUB" => 7,
+            _ => 8,
+        }
+    });
+    out
 }
 
 fn is_video_tech_segment(seg: &str) -> bool {
@@ -810,49 +1014,6 @@ fn is_video_tech_segment(seg: &str) -> bool {
                         | "2160p" | "1080p" | "720p" | "5.1" | "7.1" | "2.0"
                 )
         })
-}
-
-fn expand_audio_segment(seg: &str) -> String {
-    let trimmed = seg.trim();
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    match trimmed.to_ascii_uppercase().as_str() {
-        "D" | "DUB" => return "Дубляж".to_owned(),
-        "P" | "MVO" => return "Проф. озвучка".to_owned(),
-        "M" => return "Многоголосая".to_owned(),
-        "L" | "AVO" => return "Любительская".to_owned(),
-        "A" => return "Авторская".to_owned(),
-        "SUB" | "SUBS" => return "Субтитры".to_owned(),
-        "UKR" | "UA" => return "Укр.".to_owned(),
-        "ENG" | "ORIGINAL" | "ORIG" => return "Оригинал".to_owned(),
-        _ => {}
-    }
-    if trimmed.contains(',') {
-        let mut out: Vec<String> = Vec::new();
-        for piece in trimmed.split(',') {
-            let p = piece.trim();
-            if p.is_empty() || is_video_tech_segment(p) {
-                continue;
-            }
-            let mapped = match p.to_ascii_uppercase().as_str() {
-                "D" | "DUB" => "Дубляж",
-                "P" | "MVO" => "Проф.",
-                "M" => "Многоголосая",
-                "L" | "AVO" => "Любит.",
-                "A" => "Автор.",
-                "SUB" | "SUBS" => "Субтитры",
-                "UKR" | "UA" => "Укр.",
-                "ENG" | "ORIGINAL" | "ORIG" => "Оригинал",
-                _ => p,
-            };
-            if !out.iter().any(|x| x.eq_ignore_ascii_case(mapped)) {
-                out.push(mapped.to_owned());
-            }
-        }
-        return out.join(", ");
-    }
-    trimmed.to_owned()
 }
 
 fn has_word_pattern(title: &str, patterns: &[&str]) -> bool {
@@ -1055,8 +1216,33 @@ mod tests {
         ];
         assert_eq!(
             grouped.voices_line(),
-            "Дубляж: Bravo Records, Red Head Sound \u{b7} MVO: LostFilm \u{b7} Автор.: Юрий Сербин"
+            "DUB: Bravo Records, Red Head Sound \u{b7} MVO: LostFilm \u{b7} VO: Юрий Сербин"
         );
+
+        let rutracker = rel(
+            "Дюна 2 (2024) BDRemux 2160p [3x DUB, 2x MVO, DVO, AVO, Original]",
+            "hevc",
+            "eac3",
+            &["hdr10"],
+            &[],
+        );
+        assert_eq!(
+            rutracker.voices_line(),
+            "3x DUB \u{b7} 2x MVO \u{b7} DVO \u{b7} AVO \u{b7} Orig"
+        );
+
+        let rutor_p_ukr = rel(
+            "Извне (2022) WEB-DL 1080p | P | Ukr",
+            "h264",
+            "ac3",
+            &[],
+            &[],
+        );
+        assert_eq!(rutor_p_ukr.voices_line(), "MVO \u{b7} Ukr");
+
+        let mut page_types_only = rel("Фильм (2024) BDRemux 2160p", "hevc", "ac3", &[], &[]);
+        page_types_only.voice_types = vec!["DUB".into(), "DVO".into()];
+        assert_eq!(page_types_only.voices_line(), "DUB \u{b7} DVO");
 
         grouped.eps = (1..=8).map(|e| (4, e)).collect();
         grouped.title = "Извне [04x01-08 из 10] WEB-DL 1080p".into();

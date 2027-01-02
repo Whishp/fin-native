@@ -238,7 +238,7 @@ fn content_request(request: &plx_screens::registry::ContentReq) -> Result<Value,
             ContentPanel::CatalogAbout => json!("catalog_about"),
             ContentPanel::ChannelEntry { first } => json!({"channel_entry":first}),
             ContentPanel::LiveTvFilter { chosen, anchor, .. } => json!({"livetv_filter":{"chosen":chosen.code(),"anchor":anchor}}),
-            ContentPanel::OnlineReleases { season, episode, resume_ms } => json!({"online_releases":{"season":season,"episode":episode,"resume_ms":resume_ms}}),
+            ContentPanel::OnlineReleases { season, episode, resume_ms, download } => json!({"online_releases":{"season":season,"episode":episode,"resume_ms":resume_ms,"download":download}}),
         }}),
         // Full playback still needs its own controlled bootstrap and resource/result contract.
         ContentReq::Play { .. } => return Err("unsupported controlled playback effect"),

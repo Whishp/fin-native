@@ -25,6 +25,7 @@ use plx_ui::{theme, Env, Painter, Rect, View};
 use plx_videolibarr::videolibarr::{
     api,
     config::{self, OnlineConfig},
+    discovery,
     models::OnlineSource,
     progress,
 };
@@ -47,6 +48,7 @@ fn cstr(s: &str) -> CString {
 enum StatusMsg {
     Ok(String),
     Err(String),
+    Discovered(Option<discovery::Found>),
 }
 
 pub struct VideolibarrSettingsScreen {
@@ -56,6 +58,7 @@ pub struct VideolibarrSettingsScreen {
     source: OnlineSource,
     editing_elem: Option<u32>,
     testing: bool,
+    discovering: bool,
     status: Option<(String, bool)>,
     ground: RouteGround,
     tx: Sender<StatusMsg>,
@@ -65,26 +68,43 @@ pub struct VideolibarrSettingsScreen {
 impl VideolibarrSettingsScreen {
     pub fn new(entry: EntryId) -> Self {
         let cfg = config::current();
-        let url_str = if cfg.url.is_empty() {
-            config::default_url_hint()
-        } else {
-            cfg.url.clone()
-        };
+        let unconfigured = cfg.url.trim().is_empty();
+        let url_str = cfg.url.clone();
         let url_len = url_str.len();
         let key_len = cfg.api_key.len();
         let (tx, rx) = mpsc::channel();
-        Self {
+        let mut screen = Self {
             entry,
             url: TextBuffer::new(url_str, url_len),
             api_key: TextBuffer::new(cfg.api_key, key_len),
             source: cfg.default_source,
             editing_elem: None,
             testing: false,
+            discovering: false,
             status: None,
             ground: RouteGround::new(),
             tx,
             rx,
+        };
+        if unconfigured {
+            screen.start_discover();
         }
+        screen
+    }
+
+    fn start_discover(&mut self) {
+        if self.discovering {
+            return;
+        }
+        self.discovering = true;
+        self.status = Some(("Поиск Videolibarr в локальной сети...".into(), false));
+        let tx = self.tx.clone();
+        let _ = plx_base::task::spawn_small("vl-settings-disc", move || {
+            let found = discovery::discover(std::time::Duration::from_secs(2))
+                .into_iter()
+                .next();
+            let _ = tx.send(StatusMsg::Discovered(found));
+        });
     }
 
     fn key(&self, elem: u32) -> FocusKey<u32> {
@@ -203,7 +223,8 @@ impl LogicalState for VideolibarrSettingsScreen {
                 OnlineSource::Cub => 1,
             })
             .bool(self.editing_elem.is_some())
-            .bool(self.testing);
+            .bool(self.testing)
+            .bool(self.discovering);
     }
 
     fn probe(&self, out: &mut String) {
@@ -227,6 +248,34 @@ impl<H: Host<Elem = u32>> Machine<H> for VideolibarrSettingsScreen {
                         Ok(StatusMsg::Err(m)) => {
                             self.testing = false;
                             self.status = Some((m, true));
+                            fx.invalidate(Provenance::Lifecycle);
+                        }
+                        Ok(StatusMsg::Discovered(Some(f))) => {
+                            self.discovering = false;
+                            let len = f.address.len();
+                            self.url = TextBuffer::new(f.address.clone(), len);
+                            self.status = Some((
+                                format!("Найден сервер: {} ({})", f.name, f.address),
+                                false,
+                            ));
+                            fx.invalidate(Provenance::Lifecycle);
+                        }
+                        Ok(StatusMsg::Discovered(None)) => {
+                            self.discovering = false;
+                            let hint = config::default_url_hint();
+                            if self.url.text().trim().is_empty() && !hint.is_empty() {
+                                let len = hint.len();
+                                self.url = TextBuffer::new(hint, len);
+                                self.status = Some((
+                                    "Сервер не ответил — подставлен адрес Jellyfin :8092".into(),
+                                    false,
+                                ));
+                            } else {
+                                self.status = Some((
+                                    "Сервер Videolibarr в локальной сети не найден".into(),
+                                    true,
+                                ));
+                            }
                             fx.invalidate(Provenance::Lifecycle);
                         }
                         Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
@@ -264,15 +313,8 @@ impl<H: Host<Elem = u32>> Machine<H> for VideolibarrSettingsScreen {
                         fx.invalidate(Provenance::Input);
                     }
                     ELEM_HINT => {
-                        let hint = config::default_url_hint();
-                        if !hint.is_empty() {
-                            let len = hint.len();
-                            self.url = TextBuffer::new(hint, len);
-                            self.status =
-                                Some(("Подставлен адрес сервера Jellyfin :8092".into(), false));
-                        } else {
-                            self.status = Some(("Сначала войдите в Jellyfin".into(), true));
-                        }
+                        self.set_editing(None, fx);
+                        self.start_discover();
                         fx.invalidate(Provenance::Input);
                     }
                     ELEM_SAVE => self.save_and_test(fx),
@@ -514,7 +556,12 @@ impl<H: Host<Elem = u32>> Screen<H> for VideolibarrSettingsScreen {
 
         if let Some(rect) = Self::rect(ELEM_HINT, measure) {
             let scale = if focus == Some(ELEM_HINT) { f.press.scale } else { 1.0 };
-            Button::new(c"Подставить адрес Jellyfin (:8092)".as_ptr(), theme::size::BODY, rect)
+            let disc_lbl = if self.discovering {
+                c"Поиск в локальной сети..."
+            } else {
+                c"Найти сервер в сети"
+            };
+            Button::new(disc_lbl.as_ptr(), theme::size::BODY, rect)
                 .focused(focus == Some(ELEM_HINT))
                 .scale(scale)
                 .draw(&env, p);

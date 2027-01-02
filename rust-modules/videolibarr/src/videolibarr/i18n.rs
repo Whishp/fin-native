@@ -21,6 +21,10 @@ pub fn hero_releases_c() -> &'static CStr {
     if is_ru() { c"Раздачи" } else { c"Releases" }
 }
 
+pub fn hero_download_c() -> &'static CStr {
+    if is_ru() { c"Скачать" } else { c"Download" }
+}
+
 pub fn settings_title() -> &'static str {
     if is_ru() { "Каталог (Videolibarr)" } else { "Catalog (Videolibarr)" }
 }

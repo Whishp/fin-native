@@ -412,7 +412,21 @@ pub(crate) fn audio_track_row(
     let label = if s.default { plx_os::i18n::msg::widgets_tracks_original(lang) } else { lang.to_string() };
     let mut row = Row::new(label).checked(checked);
     let name = track_label::track_name(&s.title, names.audio(plx_data::metadata::audio_ordinal(audio, i)), lang);
-    let sub = sub_line(if name.is_empty() { audio_descriptor(s) } else { name });
+    let desc = audio_descriptor(s);
+    let codec_name = friendly_codec(&s.codec);
+    let base = if name.is_empty() {
+        desc
+    } else if desc.is_empty()
+        || (!codec_name.is_empty()
+            && name
+                .to_ascii_lowercase()
+                .contains(&codec_name.to_ascii_lowercase()))
+    {
+        name
+    } else {
+        format!("{name} \u{b7} {desc}")
+    };
+    let sub = sub_line(base);
     if !sub.is_empty() {
         row = row.detail(sub);
     }

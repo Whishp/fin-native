@@ -5206,6 +5206,7 @@ impl DetailScreen {
                                     season: Some(ep.season as i32),
                                     episode: Some(ep.index as i32),
                                     resume_ms: ep.resume_ms,
+                                    download: false,
                                 }),
                             );
                         } else {
@@ -5502,6 +5503,7 @@ impl DetailScreen {
                         season: None,
                         episode: None,
                         resume_ms,
+                        download: false,
                     }),
                 );
                 return true;
@@ -5562,6 +5564,7 @@ impl DetailScreen {
                     season: Some(ep.season as i32),
                     episode: Some(ep.index as i32),
                     resume_ms,
+                    download: false,
                 }),
             );
             return true;

@@ -1,5 +1,9 @@
 //! Wide frosted-glass release & file picker modal (`FinArg::OnlineReleases`),
 //! presented over `DetailScreen` for Videolibarr online titles and Jellyfin library titles.
+//!
+//! Opens in either Watch mode (`arg.download == false`) or Download mode (`arg.download == true`,
+//! launched from the Detail card's Download button). Release rows wrap voiceover descriptions up
+//! to two lines so all voices are immediately readable without horizontal marquee scrolling.
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -16,10 +20,9 @@ use plx_ui::consts::{SCR_H, SCR_W};
 use plx_ui::frame::Budget;
 use plx_ui::label::{HAlign, Label, VAlign};
 use plx_ui::screen::{
-    Activate, At, AxisMask, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind, GroupSpec,
-    Hover, Placed, RenderStrategy, Screen, Scrim, Seat, Step, Stop,
+    Activate, At, AxisMask, ClipScope, Dir, DrawFrame, EdgeRule, ElemKind, Focusable, GroupKind,
+    GroupSpec, Hover, Placed, RenderStrategy, Screen, Scrim, Seat, Step, Stop,
 };
-use plx_ui::table::{Badge, Row, Section, TableView};
 use plx_ui::theme;
 use plx_ui::widgets::{self, Ground, SelMark, Spinner, StripLay, TabGround, TabStrip};
 use plx_ui::{Env, Rect, View};
@@ -48,9 +51,20 @@ const STRIP_H: f32 = 40.0;
 const STRIP_GAP: f32 = 6.0;
 const TRACK_PAD: f32 = 4.0;
 
+const ROW_H_1: f32 = 94.0;
+const ROW_H_2: f32 = 124.0;
+const ROW_GAP: f32 = 6.0;
+const ROW_PAD_X: f32 = 22.0;
+const ROW_PILL_RAD: f32 = 16.0;
+const LINE_H_HEADLINE: f32 = 30.0;
+const BADGE_H: f32 = 28.0;
+const BADGE_PAD_X: f32 = 10.0;
+const BADGE_GAP: f32 = 8.0;
+const BADGE_RAD: f32 = 7.0;
+const HEADLINE_BADGE_GAP: f32 = 20.0;
+
 const GROUP_TOP_CONTROLS: GroupId = GroupId(0);
 const GROUP_LIST: GroupId = GroupId(1);
-const GROUP_MODE: GroupId = GroupId(2);
 
 const ELEM_FILTER_ALL: u32 = 10;
 const ELEM_FILTER_4K: u32 = 11;
@@ -59,8 +73,6 @@ const ELEM_FILTER_HDR: u32 = 13;
 const ELEM_SORT_SCORE: u32 = 15;
 const ELEM_SORT_SEEDS: u32 = 16;
 const ELEM_SORT_NEWEST: u32 = 17;
-const ELEM_MODE_WATCH: u32 = 20;
-const ELEM_MODE_DOWNLOAD: u32 = 21;
 const ELEM_ROW_BASE: u32 = 1000;
 
 const MAX_VOICE_INFLIGHT: usize = 3;
@@ -139,25 +151,6 @@ impl ReleaseSort {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum ActionMode {
-    Watch,
-    Download,
-}
-
-impl ActionMode {
-    fn index(self) -> i32 {
-        match self {
-            Self::Watch => 0,
-            Self::Download => 1,
-        }
-    }
-
-    fn code(self) -> u8 {
-        self.index() as u8
-    }
-}
-
 enum WorkerMsg {
     ReleasesLoaded {
         card: OnlineCard,
@@ -177,6 +170,20 @@ enum WorkerMsg {
     },
     ActionError(String),
     DownloadSent(String),
+}
+
+struct RowDisplay {
+    headline: String,
+    detail: String,
+    badges: Vec<String>,
+    dim: bool,
+}
+
+struct MeasuredRow {
+    y: f32,
+    h: f32,
+    line1: String,
+    line2: Option<String>,
 }
 
 fn cstr(s: &str) -> CString {
@@ -246,7 +253,7 @@ fn content_span() -> (f32, f32) {
 
 fn table_rect() -> Rect {
     let p = panel_rect();
-    let top = p.y + HEADER_H + CONTROLS_H + 4.0;
+    let top = p.y + HEADER_H + CONTROLS_H + 8.0;
     Rect::new(
         p.x + PAD_X,
         top,
@@ -288,20 +295,103 @@ fn draw_hairline(p: plx_ui::Painter, y: f32) {
     );
 }
 
+fn elide_line(text: &str, max_w: f32, size: i32, bold: bool, measure: &dyn Measure) -> String {
+    if measure.width_str(text, size, bold) <= max_w {
+        return text.to_owned();
+    }
+    let ellipsis = "\u{2026}";
+    let ell_w = measure.width_str(ellipsis, size, bold);
+    let budget = (max_w - ell_w).max(0.0);
+    let mut best_end = 0usize;
+    for (idx, ch) in text.char_indices() {
+        let end = idx + ch.len_utf8();
+        if measure.width_str(&text[..end], size, bold) <= budget {
+            best_end = end;
+        } else {
+            break;
+        }
+    }
+    let trimmed = text[..best_end].trim_end_matches(|c: char| c.is_whitespace() || c == ',' || c == '\u{b7}');
+    format!("{trimmed}{ellipsis}")
+}
+
+/// Word-wrap `text` across up to 2 lines (first line `max_w1`, second line `max_w2`) so
+/// voiceover lists are completely readable at a glance with zero horizontal marquee.
+fn wrap_two_lines(
+    text: &str,
+    max_w1: f32,
+    max_w2: f32,
+    size: i32,
+    bold: bool,
+    measure: &dyn Measure,
+) -> (String, Option<String>) {
+    let t = text.trim();
+    if t.is_empty() || measure.width_str(t, size, bold) <= max_w1 {
+        return (t.to_owned(), None);
+    }
+
+    // Find the last word boundary that fits in `max_w1`.
+    let mut split_at: Option<usize> = None;
+    let mut char_fit = 0usize;
+    for (idx, ch) in t.char_indices() {
+        let end = idx + ch.len_utf8();
+        if measure.width_str(&t[..end], size, bold) <= max_w1 {
+            char_fit = end;
+            if ch.is_whitespace() {
+                split_at = Some(idx);
+            }
+        } else {
+            break;
+        }
+    }
+
+    let cut = split_at.filter(|&p| p > 0).unwrap_or(char_fit);
+    if cut == 0 || cut >= t.len() {
+        return (elide_line(t, max_w1, size, bold, measure), None);
+    }
+
+    let line1 = t[..cut]
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '\u{b7}')
+        .to_owned();
+    let rest = t[cut..]
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{b7}');
+    if rest.is_empty() {
+        return (line1, None);
+    }
+    let line2 = elide_line(rest, max_w2, size, bold, measure);
+    (line1, Some(line2))
+}
+
+fn badges_total_w(badges: &[String], measure: &dyn Measure) -> f32 {
+    if badges.is_empty() {
+        return 0.0;
+    }
+    let mut w = 0.0;
+    for (i, b) in badges.iter().enumerate() {
+        if i > 0 {
+            w += BADGE_GAP;
+        }
+        w += measure.width_str(b, theme::size::CAPTION, true) + 2.0 * BADGE_PAD_X;
+    }
+    w
+}
+
 pub struct OnlineReleasesScreen {
     entry: EntryId,
     arg: OnlineReleasesArg,
     card: Option<OnlineCard>,
     releases: Vec<OnlineRelease>,
     visible_idx: Vec<usize>,
+    rows: Vec<RowDisplay>,
     filter: ReleaseFilter,
     sort: ReleaseSort,
-    mode: ActionMode,
     files: Option<(OnlineRelease, PreparedStream)>,
-    table: TableView,
+    sel: usize,
+    list_focused: bool,
+    scroll_y: f32,
+    target_scroll_y: f32,
     filter_strip: TabStrip,
     sort_strip: TabStrip,
-    mode_strip: TabStrip,
     spin_ms: u32,
     loading: bool,
     busy_text: Option<String>,
@@ -320,22 +410,22 @@ pub struct OnlineReleasesScreen {
 impl OnlineReleasesScreen {
     pub fn new(entry: EntryId, arg: OnlineReleasesArg) -> Self {
         let (tx, rx) = mpsc::channel();
-        let mut table = TableView::new();
-        table.tall_rows(true);
         let screen = Self {
             entry,
             arg,
             card: None,
             releases: Vec::new(),
             visible_idx: Vec::new(),
+            rows: Vec::new(),
             filter: ReleaseFilter::All,
             sort: ReleaseSort::Score,
-            mode: ActionMode::Watch,
             files: None,
-            table,
+            sel: 0,
+            list_focused: false,
+            scroll_y: 0.0,
+            target_scroll_y: 0.0,
             filter_strip: TabStrip::new(),
             sort_strip: TabStrip::new(),
-            mode_strip: TabStrip::new(),
             spin_ms: 0,
             loading: true,
             busy_text: None,
@@ -417,11 +507,11 @@ impl OnlineReleasesScreen {
                 });
             }
         }
-        self.rebuild_table();
+        self.rebuild_rows();
     }
 
-    fn rebuild_table(&mut self) {
-        let mut sec = Section::new("");
+    fn rebuild_rows(&mut self) {
+        self.rows.clear();
         if let Some((_, ref prep)) = self.files {
             for f in &prep.files {
                 let mut detail_parts: Vec<String> = Vec::new();
@@ -432,55 +522,90 @@ impl OnlineReleasesScreen {
                 if !sz.is_empty() {
                     detail_parts.push(sz);
                 }
-                let row = Row::new(&f.name)
-                    .server_label()
-                    .detail(detail_parts.join(" \u{b7} "))
-                    .server_detail();
-                sec = sec.row(row);
+                self.rows.push(RowDisplay {
+                    headline: f.name.clone(),
+                    detail: detail_parts.join(" \u{b7} "),
+                    badges: Vec::new(),
+                    dim: false,
+                });
             }
         } else {
             for &idx in &self.visible_idx {
                 let rel = &self.releases[idx];
-                let mut row = Row::new(release_headline(rel))
-                    .server_label()
-                    .detail(release_subline(rel))
-                    .server_detail();
-                if rel.no_ru_audio.is_some() || !rel.is_live() {
-                    row = row.dim(true);
-                }
+                let mut badges = Vec::new();
                 if let Some(src) = rel.source_badge() {
-                    row = row.badge(Badge::Text(src.to_owned()));
+                    badges.push(src.to_owned());
                 }
                 if let Some(q) = rel.quality_badge() {
-                    row = row.badge(Badge::Text(q.to_owned()));
+                    badges.push(q.to_owned());
                 }
-                row = row.badge(Badge::Text(rel.hdr_badge()));
-                sec = sec.row(row);
+                badges.push(rel.hdr_badge());
+                self.rows.push(RowDisplay {
+                    headline: release_headline(rel),
+                    detail: release_subline(rel),
+                    badges,
+                    dim: rel.no_ru_audio.is_some() || !rel.is_live(),
+                });
             }
         }
-        let empty = if self.loading {
-            "Поиск раздач..."
-        } else if self.files.is_some() {
-            "Нет видеофайлов в раздаче"
-        } else {
-            "Раздачи не найдены"
-        };
-        let count = self.row_count() as i32;
-        let next_sel = if count > 0 {
-            self.table.sel.clamp(0, count - 1)
-        } else {
-            0
-        };
-        self.table.set_sections(vec![sec], next_sel, false);
-        self.table.set_empty_text(Some(empty));
+        let count = self.rows.len();
+        if count == 0 {
+            self.sel = 0;
+            self.scroll_y = 0.0;
+            self.target_scroll_y = 0.0;
+        } else if self.sel >= count {
+            self.sel = count - 1;
+        }
     }
 
     fn row_count(&self) -> usize {
-        if let Some((_, ref prep)) = self.files {
-            prep.files.len()
-        } else {
-            self.visible_idx.len()
+        self.rows.len()
+    }
+
+    fn measure_rows(&self, measure: &dyn Measure) -> (Vec<MeasuredRow>, f32) {
+        let tr = table_rect();
+        let pill_w = (tr.w - 2.0 * CONTENT_INSET).max(200.0);
+        let text_full_w = (pill_w - 2.0 * ROW_PAD_X).max(160.0);
+        let mut out = Vec::with_capacity(self.rows.len());
+        let mut y = 6.0f32;
+        for row in &self.rows {
+            let bw = badges_total_w(&row.badges, measure);
+            let line1_w = if bw > 0.0 {
+                (text_full_w - bw - HEADLINE_BADGE_GAP).max(180.0)
+            } else {
+                text_full_w
+            };
+            let (line1, line2) = wrap_two_lines(
+                &row.headline,
+                line1_w,
+                text_full_w,
+                theme::size::BODY,
+                true,
+                measure,
+            );
+            let h = if line2.is_some() { ROW_H_2 } else { ROW_H_1 };
+            out.push(MeasuredRow { y, h, line1, line2 });
+            y += h + ROW_GAP;
         }
+        let total_h = (y - ROW_GAP + 12.0).max(0.0);
+        (out, total_h)
+    }
+
+    fn ensure_sel_visible(&mut self, layouts: &[MeasuredRow], total_h: f32) {
+        let tr = table_rect();
+        let max_scroll = (total_h - tr.h).max(0.0);
+        if let Some(cur) = layouts.get(self.sel) {
+            let margin = 12.0;
+            let top = cur.y - margin;
+            let bot = cur.y + cur.h + margin;
+            if top < self.target_scroll_y {
+                self.target_scroll_y = top.max(0.0);
+            } else if bot > self.target_scroll_y + tr.h {
+                self.target_scroll_y = (bot - tr.h).min(max_scroll);
+            }
+        }
+        self.target_scroll_y = self.target_scroll_y.clamp(0.0, max_scroll);
+        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
     }
 
     fn queue_voice_index(&mut self, idx: usize, front: bool) {
@@ -619,47 +744,44 @@ impl OnlineReleasesScreen {
         let season = self.arg.season;
         let episode = self.arg.episode;
 
-        match self.mode {
-            ActionMode::Watch => {
-                self.busy_text = Some("Подготовка потока TorrServer...".into());
-                self.banner = None;
-                let _ = plx_base::task::spawn_small("vl-prepare", move || {
-                    match api::prepare_stream(
-                        &rel,
-                        card_clone.kind,
-                        card_clone.display_title(),
-                        season,
-                        episode,
-                    ) {
-                        Ok(prepared) => {
-                            let _ = tx.send(WorkerMsg::StreamPrepared {
-                                release: rel,
-                                prepared,
-                            });
-                        }
-                        Err(e) => {
-                            let _ = tx.send(WorkerMsg::ActionError(e.message()));
-                        }
+        if self.arg.download {
+            self.busy_text = Some("Отправка раздачи в загрузки...".into());
+            self.banner = None;
+            let title = rel.title.clone();
+            let _ = plx_base::task::spawn_small("vl-download", move || {
+                match api::download_release(&card_clone, &rel, season, episode) {
+                    Ok(()) => {
+                        let _ = tx.send(WorkerMsg::DownloadSent(format!(
+                            "Отправлено в загрузки: {title}"
+                        )));
                     }
-                });
-            }
-            ActionMode::Download => {
-                self.busy_text = Some("Отправка раздачи в загрузки...".into());
-                self.banner = None;
-                let title = rel.title.clone();
-                let _ = plx_base::task::spawn_small("vl-download", move || {
-                    match api::download_release(&card_clone, &rel, season, episode) {
-                        Ok(()) => {
-                            let _ = tx.send(WorkerMsg::DownloadSent(format!(
-                                "Отправлено в загрузки: {title}"
-                            )));
-                        }
-                        Err(e) => {
-                            let _ = tx.send(WorkerMsg::ActionError(e.message()));
-                        }
+                    Err(e) => {
+                        let _ = tx.send(WorkerMsg::ActionError(e.message()));
                     }
-                });
-            }
+                }
+            });
+        } else {
+            self.busy_text = Some("Подготовка потока TorrServer...".into());
+            self.banner = None;
+            let _ = plx_base::task::spawn_small("vl-prepare", move || {
+                match api::prepare_stream(
+                    &rel,
+                    card_clone.kind,
+                    card_clone.display_title(),
+                    season,
+                    episode,
+                ) {
+                    Ok(prepared) => {
+                        let _ = tx.send(WorkerMsg::StreamPrepared {
+                            release: rel,
+                            prepared,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(WorkerMsg::ActionError(e.message()));
+                    }
+                }
+            });
         }
         fx.invalidate(Provenance::Input);
     }
@@ -679,8 +801,8 @@ impl OnlineReleasesScreen {
                     self.rebuild_visible();
                     if !self.visible_idx.is_empty() {
                         self.seat_first_row = true;
-                        self.table.sel = 0;
-                        self.table.list_focused = true;
+                        self.sel = 0;
+                        self.list_focused = true;
                     }
                     for i in 0..INITIAL_VOICE_PREFETCH.min(self.visible_idx.len()) {
                         let ridx = self.visible_idx[i];
@@ -692,7 +814,7 @@ impl OnlineReleasesScreen {
                 Ok(WorkerMsg::ReleasesError(msg)) => {
                     self.loading = false;
                     self.banner = Some((msg, true));
-                    self.rebuild_table();
+                    self.rebuild_rows();
                     dirty = true;
                 }
                 Ok(WorkerMsg::VoicesLoaded { idx, voices }) => {
@@ -702,18 +824,22 @@ impl OnlineReleasesScreen {
                         self.voice_done[idx] = true;
                         let rel = &mut self.releases[idx];
                         if voices.status == "no_ru" {
-                            rel.no_ru_audio = Some("Без русской озвучки".into());
+                            rel.no_ru_audio = Some("Без RU".into());
                             rel.voices_by_type.clear();
+                            rel.voice_types.clear();
                             rel.ru_groups.clear();
                         } else {
                             if !voices.voices_by_type.is_empty() {
                                 rel.voices_by_type = voices.voices_by_type;
                             }
+                            if !voices.voice_types.is_empty() {
+                                rel.voice_types = voices.voice_types;
+                            }
                             if !voices.voices.is_empty() {
                                 rel.ru_groups = voices.voices;
                             }
                         }
-                        self.rebuild_table();
+                        self.rebuild_rows();
                     }
                     self.pump_voice_queue();
                     dirty = true;
@@ -738,11 +864,17 @@ impl OnlineReleasesScreen {
                             self.launch_file(&release, prepared.hash, &f, fx);
                         } else {
                             self.files = Some((release, prepared));
-                            self.rebuild_table();
+                            self.sel = 0;
+                            self.scroll_y = 0.0;
+                            self.target_scroll_y = 0.0;
+                            self.rebuild_rows();
                         }
                     } else {
                         self.files = Some((release, prepared));
-                        self.rebuild_table();
+                        self.sel = 0;
+                        self.scroll_y = 0.0;
+                        self.target_scroll_y = 0.0;
+                        self.rebuild_rows();
                     }
                     dirty = true;
                 }
@@ -790,10 +922,6 @@ impl OnlineReleasesScreen {
         ["Скоринг", "Сиды", "Новизна"]
     }
 
-    fn mode_labels() -> [&'static str; 2] {
-        ["Смотреть", "Скачать"]
-    }
-
     fn filter_lays(&self, measure: &dyn Measure) -> (f32, Vec<StripLay>) {
         let p = panel_rect();
         let (left, _) = content_span();
@@ -823,28 +951,6 @@ impl OnlineReleasesScreen {
         let x = right - strip_total_w(&probe) + TRACK_PAD;
         let lays = widgets::strip_layout_measured(
             Self::sort_labels().into_iter().map(str::to_owned),
-            x,
-            theme::size::BODY,
-            STRIP_GAP,
-            measure,
-        );
-        (y, lays)
-    }
-
-    fn mode_lays(measure: &dyn Measure) -> (f32, Vec<StripLay>) {
-        let p = panel_rect();
-        let (_, right) = content_span();
-        let y = p.y + (HEADER_H - STRIP_H) * 0.5;
-        let probe = widgets::strip_layout_measured(
-            Self::mode_labels().into_iter().map(str::to_owned),
-            0.0,
-            theme::size::BODY,
-            STRIP_GAP,
-            measure,
-        );
-        let x = right - strip_total_w(&probe) + TRACK_PAD;
-        let lays = widgets::strip_layout_measured(
-            Self::mode_labels().into_iter().map(str::to_owned),
             x,
             theme::size::BODY,
             STRIP_GAP,
@@ -883,14 +989,6 @@ impl OnlineReleasesScreen {
                 let (y, l) = Self::sort_lays(measure);
                 (y, l, 2)
             }
-            ELEM_MODE_WATCH => {
-                let (y, l) = Self::mode_lays(measure);
-                (y, l, 0)
-            }
-            ELEM_MODE_DOWNLOAD => {
-                let (y, l) = Self::mode_lays(measure);
-                (y, l, 1)
-            }
             _ => return None,
         };
         let lay = lays.get(idx)?;
@@ -901,14 +999,12 @@ impl OnlineReleasesScreen {
 impl LogicalState for OnlineReleasesScreen {
     fn write(&self, c: &mut Canon) {
         self.arg.write(c);
-        c.u8(self.mode.code())
-            .u8(self.filter.code())
+        c.u8(self.filter.code())
             .u8(self.sort.code())
             .bool(self.files.is_some())
-            .u32(self.table.sel.max(0) as u32)
+            .u32(self.sel as u32)
             .u32(self.row_count() as u32)
             .bool(self.loading || self.busy_text.is_some());
-        self.table.write_motion(c);
     }
 
     fn probe(&self, out: &mut String) {
@@ -928,7 +1024,13 @@ impl<H: ReleasesHost> Machine<H> for OnlineReleasesScreen {
                     self.spin_ms = self.spin_ms.wrapping_add((dt * 1000.0) as u32);
                     fx.invalidate(Provenance::Lifecycle);
                 }
-                self.table.update(dt, table_rect().h);
+                let diff = self.target_scroll_y - self.scroll_y;
+                if diff.abs() > 0.5 {
+                    self.scroll_y += diff * (1.0 - (-18.0 * dt).exp());
+                    fx.invalidate(Provenance::Lifecycle);
+                } else if diff != 0.0 {
+                    self.scroll_y = self.target_scroll_y;
+                }
                 if let Some(vis) = self.focus_dwell_idx {
                     self.focus_dwell_elapsed += dt;
                     if self.focus_dwell_elapsed >= VOICE_FOCUS_DWELL_S {
@@ -943,12 +1045,12 @@ impl<H: ReleasesHost> Machine<H> for OnlineReleasesScreen {
                 self.seat_first_row = false;
                 if to.entry == self.entry && to.elem >= ELEM_ROW_BASE {
                     let row = (to.elem - ELEM_ROW_BASE) as usize;
-                    self.table.sel = row as i32;
-                    self.table.list_focused = true;
-                    self.focus_dwell_idx = Some(row);
+                    self.sel = row.min(self.row_count().saturating_sub(1));
+                    self.list_focused = true;
+                    self.focus_dwell_idx = Some(self.sel);
                     self.focus_dwell_elapsed = 0.0;
                 } else {
-                    self.table.list_focused = false;
+                    self.list_focused = false;
                 }
                 fx.invalidate(Provenance::Input);
                 Handled::Yes
@@ -956,17 +1058,17 @@ impl<H: ReleasesHost> Machine<H> for OnlineReleasesScreen {
             ScreenEvent::Activate(elem) => {
                 if let Some(f) = ReleaseFilter::from_elem(*elem) {
                     self.filter = f;
+                    self.sel = 0;
+                    self.scroll_y = 0.0;
+                    self.target_scroll_y = 0.0;
                     self.rebuild_visible();
                     fx.invalidate(Provenance::Input);
                 } else if let Some(s) = ReleaseSort::from_elem(*elem) {
                     self.sort = s;
+                    self.sel = 0;
+                    self.scroll_y = 0.0;
+                    self.target_scroll_y = 0.0;
                     self.rebuild_visible();
-                    fx.invalidate(Provenance::Input);
-                } else if *elem == ELEM_MODE_WATCH {
-                    self.mode = ActionMode::Watch;
-                    fx.invalidate(Provenance::Input);
-                } else if *elem == ELEM_MODE_DOWNLOAD {
-                    self.mode = ActionMode::Download;
                     fx.invalidate(Provenance::Input);
                 } else if *elem >= ELEM_ROW_BASE {
                     let row = (*elem - ELEM_ROW_BASE) as usize;
@@ -978,7 +1080,10 @@ impl<H: ReleasesHost> Machine<H> for OnlineReleasesScreen {
                 InputKind::Key { key: Key::Back, edge, .. } if *edge != Edge::Up => {
                     if self.files.is_some() {
                         self.files = None;
-                        self.rebuild_table();
+                        self.sel = 0;
+                        self.scroll_y = 0.0;
+                        self.target_scroll_y = 0.0;
+                        self.rebuild_rows();
                         fx.invalidate(Provenance::Input);
                     } else {
                         fx.push(Fx::Nav(NavOp::Pop));
@@ -997,21 +1102,11 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
         let p = panel_rect();
         if self.files.is_none() {
             out.push(GroupSpec {
-                id: GROUP_MODE,
-                kind: GroupKind::Row { wrap: false },
-                seat: Seat::First,
-                reachable: AxisMask::BOTH,
-                edge: [EdgeRule::Stop, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
-                extent: Rect::new(p.x, p.y, p.w, HEADER_H),
-                len: 2,
-                elem: ElemKind::Bare,
-            });
-            out.push(GroupSpec {
                 id: GROUP_TOP_CONTROLS,
                 kind: GroupKind::Row { wrap: false },
                 seat: Seat::Nearest,
                 reachable: AxisMask::BOTH,
-                edge: [EdgeRule::Geometric, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
+                edge: [EdgeRule::Stop, EdgeRule::Geometric, EdgeRule::Stop, EdgeRule::Stop],
                 extent: Rect::new(p.x, p.y + HEADER_H, p.w, CONTROLS_H),
                 len: 7,
                 elem: ElemKind::Bare,
@@ -1034,7 +1129,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
 
     fn group_of(&self, elem: &u32, _: &Cx<'_, H>) -> Option<GroupId> {
         match *elem {
-            ELEM_MODE_WATCH | ELEM_MODE_DOWNLOAD => Some(GROUP_MODE),
             ELEM_FILTER_ALL | ELEM_FILTER_4K | ELEM_FILTER_1080P | ELEM_FILTER_HDR
             | ELEM_SORT_SCORE | ELEM_SORT_SEEDS | ELEM_SORT_NEWEST => Some(GROUP_TOP_CONTROLS),
             e if e >= ELEM_ROW_BASE && ((e - ELEM_ROW_BASE) as usize) < self.row_count() => {
@@ -1055,8 +1149,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
             ELEM_SORT_NEWEST,
         ];
         match (key.elem, dir) {
-            (ELEM_MODE_WATCH, Dir::Right) => Step::Move(self.key(ELEM_MODE_DOWNLOAD)),
-            (ELEM_MODE_DOWNLOAD, Dir::Left) => Step::Move(self.key(ELEM_MODE_WATCH)),
             (e, Dir::Left) if top_order.contains(&e) => {
                 let pos = top_order.iter().position(|&x| x == e).unwrap_or(0);
                 if pos > 0 {
@@ -1104,9 +1196,15 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
         }
         if *elem >= ELEM_ROW_BASE {
             let row = (*elem - ELEM_ROW_BASE) as usize;
-            if row < self.row_count() {
+            let (layouts, _) = self.measure_rows(cx.measure);
+            if let Some(lay) = layouts.get(row) {
                 let tr = table_rect();
-                let r = Rect::new(tr.x, tr.y + (row as f32) * 96.0, tr.w, 96.0);
+                let r = Rect::new(
+                    tr.x + CONTENT_INSET,
+                    tr.y + lay.y - self.scroll_y,
+                    (tr.w - 2.0 * CONTENT_INSET).max(0.0),
+                    lay.h,
+                );
                 return Some(Placed {
                     rect: r,
                     rest_rect: r,
@@ -1143,7 +1241,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
     fn seat(&self, g: GroupId, from: Placed, _: &Cx<'_, H>) -> FocusKey<u32> {
         let p = panel_rect();
         match g {
-            GROUP_MODE => self.key(ELEM_MODE_WATCH),
             GROUP_TOP_CONTROLS => {
                 if from.rect.x >= p.x + p.w * 0.5 {
                     self.key(ELEM_SORT_SCORE)
@@ -1151,7 +1248,7 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
                     self.key(ELEM_FILTER_ALL)
                 }
             }
-            _ if self.row_count() > 0 => self.key(ELEM_ROW_BASE),
+            _ if self.row_count() > 0 => self.key(ELEM_ROW_BASE + self.sel.min(self.row_count() - 1) as u32),
             _ => self.key(ELEM_FILTER_ALL),
         }
     }
@@ -1172,8 +1269,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
             ELEM_SORT_SCORE => "sort_score",
             ELEM_SORT_SEEDS => "sort_seeds",
             ELEM_SORT_NEWEST => "sort_newest",
-            ELEM_MODE_WATCH => "mode_watch",
-            ELEM_MODE_DOWNLOAD => "mode_download",
             _ => return None,
         };
         Some(A11y::new(A11yPath::new().name(word), Role::Button))
@@ -1181,7 +1276,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
 
     fn a11y_elems(&self, g: GroupId, _: &Cx<'_, H>, out: &mut Vec<u32>) {
         match g {
-            GROUP_MODE => out.extend([ELEM_MODE_WATCH, ELEM_MODE_DOWNLOAD]),
             GROUP_TOP_CONTROLS => out.extend([
                 ELEM_FILTER_ALL,
                 ELEM_FILTER_4K,
@@ -1213,8 +1307,6 @@ impl<H: ReleasesHost> Focusable<H> for OnlineReleasesScreen {
             (Some(Seg::Name("sort_score")), None) => Some(ELEM_SORT_SCORE),
             (Some(Seg::Name("sort_seeds")), None) => Some(ELEM_SORT_SEEDS),
             (Some(Seg::Name("sort_newest")), None) => Some(ELEM_SORT_NEWEST),
-            (Some(Seg::Name("mode_watch")), None) => Some(ELEM_MODE_WATCH),
-            (Some(Seg::Name("mode_download")), None) => Some(ELEM_MODE_DOWNLOAD),
             _ => None,
         }
     }
@@ -1255,10 +1347,15 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 .card
                 .as_ref()
                 .map_or(self.arg.title.as_str(), OnlineCard::display_title);
-            match (self.arg.season, self.arg.episode) {
+            let scoped = match (self.arg.season, self.arg.episode) {
                 (Some(s), Some(e)) => format!("{base} \u{b7} S{s:02}E{e:02}"),
                 (Some(s), None) => format!("{base} \u{b7} Сезон {s}"),
                 _ => base.to_owned(),
+            };
+            if self.arg.download {
+                format!("Скачать \u{b7} {scoped}")
+            } else {
+                scoped
             }
         };
         let (content_left, content_right) = content_span();
@@ -1272,7 +1369,7 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
                 Rect::new(
                     content_left,
                     panel.y + 12.0,
-                    (content_right - content_left - 360.0).max(200.0),
+                    (content_right - content_left).max(200.0),
                     HEADER_H - 20.0,
                 ),
             );
@@ -1283,30 +1380,6 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
         let focus_elem = f.focus.current.filter(|k| k.entry == self.entry).map(|k| k.elem);
 
         if self.files.is_none() {
-            let (mode_y, mode_lays) = Self::mode_lays(f.measure);
-            let mode_foc = match focus_elem {
-                Some(ELEM_MODE_WATCH) => 0,
-                Some(ELEM_MODE_DOWNLOAD) => 1,
-                _ => -1,
-            };
-            self.mode_strip.update(
-                self.mode.index(),
-                mode_foc,
-                |i| widgets::strip_span(&mode_lays, i, STRIP_H),
-                SelMark::Travels,
-                0.016,
-            );
-            draw_segmented_track(p, &mode_lays, mode_y);
-            widgets::draw_strip(
-                p,
-                &self.mode_strip,
-                &mode_lays,
-                mode_y,
-                STRIP_H,
-                0.0,
-                TabGround::Tracked { glass: false },
-            );
-
             let (ctrl_y, flays) = self.filter_lays(f.measure);
             let filter_foc = match focus_elem {
                 Some(ELEM_FILTER_ALL) => 0,
@@ -1360,8 +1433,6 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
             draw_hairline(p, panel.y + HEADER_H + CONTROLS_H - 1.0);
 
             for elem in [
-                ELEM_MODE_WATCH,
-                ELEM_MODE_DOWNLOAD,
                 ELEM_FILTER_ALL,
                 ELEM_FILTER_4K,
                 ELEM_FILTER_1080P,
@@ -1401,23 +1472,148 @@ impl<H: ReleasesHost> Screen<H> for OnlineReleasesScreen {
             Label::new(msg_c.as_ptr(), theme::size::BODY, theme::TEXT_SECONDARY)
                 .h(HAlign::Center)
                 .draw(p, Rect::new(tr.x, cy + 44.0, tr.w, 36.0));
+        } else if self.rows.is_empty() {
+            let empty = if self.files.is_some() {
+                "Нет видеофайлов в раздаче"
+            } else {
+                "Раздачи не найдены"
+            };
+            let ec = cstr(empty);
+            Label::new(ec.as_ptr(), theme::size::BODY, theme::TEXT_SECONDARY)
+                .h(HAlign::Center)
+                .v(VAlign::Middle)
+                .draw(p, tr);
         } else {
-            self.table.draw(p, tr, f.measure);
-            let tops = self.table.rest_tops();
-            let scroll = self.table.scroll_pos();
-            let top0 = tr.y + 16.0;
-            for (i, &cy) in tops.iter().enumerate() {
-                let rh = tops.get(i + 1).map(|&next| (next - cy).max(60.0)).unwrap_or(98.0);
-                let sy = top0 + cy - scroll;
-                if sy + rh <= tr.y || sy >= tr.y + tr.h {
+            let (layouts, total_h) = self.measure_rows(f.measure);
+            self.ensure_sel_visible(&layouts, total_h);
+            let scroll = self.scroll_y;
+            let pill_x = tr.x + CONTENT_INSET;
+            let pill_w = (tr.w - 2.0 * CONTENT_INSET).max(0.0);
+
+            {
+                let _clip = ClipScope::open_in(p, tr);
+                for (i, (row, lay)) in self.rows.iter().zip(layouts.iter()).enumerate() {
+                    let sy = tr.y + lay.y - scroll;
+                    if sy + lay.h <= tr.y || sy >= tr.y + tr.h {
+                        continue;
+                    }
+                    let focused = self.list_focused && focus_elem == Some(ELEM_ROW_BASE + i as u32);
+                    let row_rect = Rect::new(pill_x, sy, pill_w, lay.h);
+
+                    let alpha = if row.dim && !focused { 0.52 } else { 1.0 };
+                    let mul_a = |mut c: [f32; 4]| {
+                        c[3] *= alpha;
+                        c
+                    };
+
+                    if focused {
+                        p.rrect(row_rect, ROW_PILL_RAD, ROW_PILL_RAD, theme::TEXT_PRIMARY);
+                    } else {
+                        // Subtle bottom hairline between unfocused rows
+                        let sep_y = sy + lay.h + ROW_GAP * 0.5;
+                        p.rect(
+                            Rect::new(pill_x + ROW_PAD_X, sep_y, (pill_w - 2.0 * ROW_PAD_X).max(0.0), 1.0),
+                            0.0,
+                            [1.0, 1.0, 1.0, 0.06],
+                            [1.0, 1.0, 1.0, 0.06],
+                            0.0,
+                        );
+                    }
+
+                    let title_ink = if focused {
+                        plx_ui::ACCENT_INK
+                    } else {
+                        mul_a(theme::TEXT_PRIMARY)
+                    };
+                    let detail_ink = if focused {
+                        [plx_ui::ACCENT_INK[0], plx_ui::ACCENT_INK[1], plx_ui::ACCENT_INK[2], 0.68]
+                    } else {
+                        mul_a(theme::TEXT_SECONDARY)
+                    };
+                    let badge_fill = if focused {
+                        [0.0, 0.0, 0.0, 0.11]
+                    } else {
+                        mul_a([1.0, 1.0, 1.0, 0.12])
+                    };
+
+                    // Right-aligned badges on line 1
+                    let bw = badges_total_w(&row.badges, f.measure);
+                    let mut bx = pill_x + pill_w - ROW_PAD_X - bw;
+                    let by = sy + 16.0;
+                    for b in &row.badges {
+                        let w = f.measure.width_str(b, theme::size::CAPTION, true) + 2.0 * BADGE_PAD_X;
+                        let br = Rect::new(bx, by, w, BADGE_H);
+                        p.rrect(br, BADGE_RAD, BADGE_RAD, badge_fill);
+                        let bc = cstr(b);
+                        Label::new(bc.as_ptr(), theme::size::CAPTION, title_ink)
+                            .bold()
+                            .h(HAlign::Center)
+                            .v(VAlign::Middle)
+                            .draw(p, br);
+                        bx += w + BADGE_GAP;
+                    }
+
+                    // Line 1 (and optional Line 2) headline — fully wrapped, zero marquee
+                    let text_x = pill_x + ROW_PAD_X;
+                    let line1_w = if bw > 0.0 {
+                        (pill_w - 2.0 * ROW_PAD_X - bw - HEADLINE_BADGE_GAP).max(160.0)
+                    } else {
+                        (pill_w - 2.0 * ROW_PAD_X).max(160.0)
+                    };
+                    let l1c = cstr(&lay.line1);
+                    Label::new(l1c.as_ptr(), theme::size::BODY, title_ink)
+                        .bold()
+                        .h(HAlign::Left)
+                        .v(VAlign::Middle)
+                        .draw(p, Rect::new(text_x, sy + 14.0, line1_w, LINE_H_HEADLINE));
+
+                    let detail_y = if let Some(ref l2) = lay.line2 {
+                        let l2c = cstr(l2);
+                        Label::new(l2c.as_ptr(), theme::size::BODY, title_ink)
+                            .bold()
+                            .h(HAlign::Left)
+                            .v(VAlign::Middle)
+                            .draw(
+                                p,
+                                Rect::new(
+                                    text_x,
+                                    sy + 14.0 + LINE_H_HEADLINE + 2.0,
+                                    (pill_w - 2.0 * ROW_PAD_X).max(160.0),
+                                    LINE_H_HEADLINE,
+                                ),
+                            );
+                        sy + 14.0 + 2.0 * LINE_H_HEADLINE + 10.0
+                    } else {
+                        sy + 14.0 + LINE_H_HEADLINE + 10.0
+                    };
+
+                    if !row.detail.is_empty() {
+                        let det_text = elide_line(
+                            &row.detail,
+                            (pill_w - 2.0 * ROW_PAD_X).max(160.0),
+                            theme::size::CAPTION,
+                            false,
+                            f.measure,
+                        );
+                        let dc = cstr(&det_text);
+                        Label::new(dc.as_ptr(), theme::size::CAPTION, detail_ink)
+                            .h(HAlign::Left)
+                            .v(VAlign::Middle)
+                            .draw(
+                                p,
+                                Rect::new(text_x, detail_y, (pill_w - 2.0 * ROW_PAD_X).max(160.0), 26.0),
+                            );
+                    }
+                }
+            }
+
+            // Register Magic Remote pointer stops for visible rows
+            for (i, lay) in layouts.iter().enumerate() {
+                let sy = tr.y + lay.y - scroll;
+                if sy + lay.h <= tr.y || sy >= tr.y + tr.h {
                     continue;
                 }
-                let rect = Rect::new(
-                    tr.x + CONTENT_INSET,
-                    sy,
-                    (tr.w - 2.0 * CONTENT_INSET).max(0.0),
-                    rh,
-                );
+                let rect = Rect::new(pill_x, sy, pill_w, lay.h);
                 f.stop(
                     p,
                     Stop {
